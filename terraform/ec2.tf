@@ -86,17 +86,32 @@ resource "aws_instance" "app_server" {
               chmod +x /usr/local/bin/docker-compose
 
               # Configure Nginx for proxying to Docker app
+              # Lets the same location serve plain HTTP and WebSocket upgrades.
+              cat << 'MAP_EOF' > /etc/nginx/conf.d/websocket-upgrade.conf
+              map $http_upgrade $connection_upgrade {
+                  default upgrade;
+                  ''      close;
+              }
+              MAP_EOF
+
               cat << 'NGINX_EOF' > /etc/nginx/sites-available/app
               server {
                   listen 80;
                   server_name backend.letusecho.com;
+                  client_max_body_size 50M;
 
                   location / {
                       proxy_pass http://127.0.0.1:8000;
+                      proxy_http_version 1.1;
+                      proxy_set_header Upgrade $http_upgrade;
+                      proxy_set_header Connection $connection_upgrade;
                       proxy_set_header Host $host;
                       proxy_set_header X-Real-IP $remote_addr;
                       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
                       proxy_set_header X-Forwarded-Proto $scheme;
+                      # Live translation sessions stay open up to an hour.
+                      proxy_read_timeout 3600s;
+                      proxy_send_timeout 3600s;
                   }
               }
               NGINX_EOF
@@ -118,6 +133,13 @@ resource "aws_instance" "app_server" {
   tags = {
     Name        = "${var.project_name}-app-server"
     Environment = var.environment
+  }
+
+  # user_data only runs on first boot. Without this, editing it makes `terraform apply`
+  # stop/start (or replace) the live server. Patch running hosts with
+  # nginx/enable-websockets.sh instead.
+  lifecycle {
+    ignore_changes = [user_data]
   }
 }
 

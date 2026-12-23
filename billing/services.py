@@ -3,6 +3,18 @@ from decimal import Decimal
 from wallet.models import Wallet
 from .models import PricingConfig
 
+BILLING_EXEMPT_USER_TYPES = frozenset({"super_admin", "operator"})
+
+
+def is_billing_exempt(user) -> bool:
+    """Staff accounts (super admins and operators) are never charged.
+
+    user_type is stored lowercase (see users.models.User), so compare
+    case-insensitively to stay correct for legacy or hand-edited rows.
+    """
+    return (getattr(user, "user_type", None) or "").lower() in BILLING_EXEMPT_USER_TYPES
+
+
 class BillingService:
     @staticmethod
     @transaction.atomic
@@ -11,8 +23,7 @@ class BillingService:
         Calculates the cost of a translation and deducts it from the user's wallet.
         Returns a dict: {'success': bool, 'cost_deducted': Decimal, 'currency': str, 'error': str}
         """
-        # SuperAdmins bypass this if we want, but typically we want to log it or skip deduction
-        if user.user_type in ['SUPER_ADMIN', 'OPERATOR']:
+        if is_billing_exempt(user):
             return {'success': True, 'cost_deducted': Decimal('0'), 'currency': 'FREE', 'error': None}
 
         try:

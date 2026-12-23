@@ -19,6 +19,7 @@ websocket_urlpatterns = [
     path('ws/ocr/', consumers.OCRConsumer.as_asgi()),
     path('ws/voice/', consumers.VoiceConsumer.as_asgi()),
     path('ws/processing/', consumers.ProcessingConsumer.as_asgi()),
+    path('ws/live-translate/', consumers.LiveTranslateConsumer.as_asgi()),
     re_path(r'^ws/client_.*$', consumers.ProcessingConsumer.as_asgi()),
 ]
 

@@ -1,6 +1,8 @@
 from rest_framework import permissions
 from wallet.models import Wallet
 
+from .services import is_billing_exempt
+
 class HasTranslationQuota(permissions.BasePermission):
     """
     Checks if the user has enough wallet balance to perform a translation.
@@ -23,7 +25,7 @@ class HasTranslationQuota(permissions.BasePermission):
         user = request.user
         
         # SuperAdmins always bypass quotas
-        if user.user_type in ['SUPER_ADMIN', 'OPERATOR']:
+        if is_billing_exempt(user):
             return True
 
         wallet = Wallet.fetch_for_user(user)
