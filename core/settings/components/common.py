@@ -506,6 +506,11 @@ else:
 # Real-time speech translation (ws/live-translate/)
 # ------------------------------------------------------------------------------
 LIVE_TRANSLATE_MODEL = config("LIVE_TRANSLATE_MODEL", default="gemini-4-live-translate")
+# Text-to-speech for the REST voice/TTS modes. 3.8-flash-tts is ~3-4x faster than
+# 2.5-flash-preview-tts and is the only one that reliably voices Yoruba; the fallback
+# is tried when the primary returns no audio. Set the fallback to "" to disable it.
+GEMINI_TTS_MODEL = config("GEMINI_TTS_MODEL", default="gemini-3.8-flash-tts")
+GEMINI_TTS_FALLBACK_MODEL = config("GEMINI_TTS_FALLBACK_MODEL", default="gemini-2.5-flash-preview-tts")
 # Source languages routed to the turn-based ASR -> translate -> TTS engine instead of the
 # live model (comma-separated codes). Empty = always use the live model.
 LIVE_TRANSLATE_TURN_SOURCES = config("LIVE_TRANSLATE_TURN_SOURCES", default="")

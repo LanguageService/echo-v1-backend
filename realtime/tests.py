@@ -10,12 +10,12 @@ from unittest.mock import patch
 from asgiref.sync import sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.contrib.auth import get_user_model
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from rest_framework_simplejwt.tokens import AccessToken
 
 from billing.models import PricingConfig
 from core.asgi import application
-from realtime.live_translate import BaseEngine, TurnEngine, pcm16_to_wav
+from realtime.live_translate import BaseEngine, SilenceGate, TurnEngine, pcm16_to_wav
 from translation.models import SpeechTranslation
 from wallet.models import Wallet
 
@@ -321,3 +321,40 @@ class LiveGeminiIntegrationTest(TransactionTestCase):
             self.assertTrue(transcripts)
             self.assertIsNotNone(summary and summary["translation_id"])
         asyncio.run(run())
+
+
+class SilenceGateTests(SimpleTestCase):
+    """The live model streams silence continuously; the gate trims it and marks turn ends."""
+
+    CHUNK = 12000  # 250 ms at 24 kHz, the size gemini-4-live-translate sends
+
+    def voiced(self):
+        return (b"\x10\x27" * (self.CHUNK // 2))  # constant 10000
+
+    def silent(self):
+        return b"\x00" * self.CHUNK
+
+    def test_leading_silence_is_dropped(self):
+        gate = SilenceGate()
+        self.assertEqual(gate.feed(self.silent()), (b"", False))
+
+    def test_voiced_audio_passes_through(self):
+        gate = SilenceGate()
+        self.assertEqual(gate.feed(self.voiced()), (self.voiced(), False))
+
+    def test_pause_is_trimmed_and_turn_ends_once(self):
+        gate = SilenceGate()  # keeps 400 ms of each pause, turn ends after 800 ms
+        gate.feed(self.voiced())
+        kept, ended = [], []
+        for _ in range(8):  # 2 s of silence
+            audio, end = gate.feed(self.silent())
+            kept.append(len(audio))
+            ended.append(end)
+        self.assertEqual(sum(kept), 24000 * 2 * 400 // 1000)
+        self.assertEqual(ended, [False, False, False, True, False, False, False, False])
+
+    def test_short_pause_inside_speech_is_kept(self):
+        gate = SilenceGate()
+        gate.feed(self.voiced())
+        self.assertEqual(gate.feed(self.silent()), (self.silent(), False))
+        self.assertEqual(gate.feed(self.voiced()), (self.voiced(), False))

@@ -13,9 +13,11 @@ Audio contract (both engines):
     input  : raw PCM16 little-endian, 16 kHz, mono
     output : raw PCM16 little-endian, 24 kHz, mono
 """
+import array
 import asyncio
 import io
 import logging
+import sys
 import wave
 from typing import Awaitable, Callable, Optional
 
@@ -29,6 +31,50 @@ BYTES_PER_SECOND_IN = INPUT_RATE * 2  # 16-bit mono
 
 # Event callback: (event_dict) for JSON events, or raw bytes for translated audio.
 Emit = Callable[[object], Awaitable[None]]
+
+
+class SilenceGate:
+    """Trim the silence the live model streams between utterances.
+
+    ``gemini-4-live-translate`` emits audio continuously in real time, roughly half of it
+    silent padding, and never sends ``turn_complete``. Clients that mute the mic while
+    translated audio plays (half-duplex) would then stay muted for good. The gate keeps
+    up to ``keep_ms`` of each pause (so speech still sounds natural), drops the rest, and
+    reports when a pause has lasted ``turn_end_ms`` after speech, so the engine can emit
+    a ``turn_complete`` the clients already understand.
+    """
+
+    def __init__(self, rate: int = OUTPUT_RATE, threshold: int = 300,
+                 keep_ms: int = 400, turn_end_ms: int = 800):
+        self.threshold = threshold
+        self.keep_bytes = rate * 2 * keep_ms // 1000
+        self.turn_end_bytes = rate * 2 * turn_end_ms // 1000
+        self._silent_run = 0      # bytes of silence since the last voiced chunk
+        self._in_speech = False   # voiced audio sent and its turn not yet closed
+
+    @staticmethod
+    def peak(chunk: bytes) -> int:
+        samples = array.array("h")
+        samples.frombytes(chunk[: len(chunk) - len(chunk) % 2])
+        if sys.byteorder == "big":
+            samples.byteswap()
+        return max(max(samples, default=0), -min(samples, default=0))
+
+    def feed(self, chunk: bytes) -> tuple[bytes, bool]:
+        """Return (audio to forward, possibly empty; whether a turn just ended)."""
+        if self.peak(chunk) > self.threshold:
+            self._silent_run = 0
+            self._in_speech = True
+            return chunk, False
+        if not self._in_speech:
+            return b"", False  # leading silence or silence between turns
+        keep = max(0, min(len(chunk), self.keep_bytes - self._silent_run))
+        self._silent_run += len(chunk)
+        if self._silent_run >= self.turn_end_bytes:
+            self._in_speech = False
+            self._silent_run = 0
+            return chunk[:keep], True
+        return chunk[:keep], False
 
 
 def pcm16_to_wav(pcm: bytes, rate: int = INPUT_RATE) -> bytes:
@@ -76,6 +122,7 @@ class GeminiLiveEngine(BaseEngine):
         self._ctx = None
         self._recv_task: Optional[asyncio.Task] = None
         self._closed = False
+        self._gate = SilenceGate()
 
     def _config(self):
         from google.genai import types
@@ -130,7 +177,11 @@ class GeminiLiveEngine(BaseEngine):
                     if sc.model_turn:
                         for part in sc.model_turn.parts or []:
                             if part.inline_data and part.inline_data.data:
-                                await self.emit(part.inline_data.data)
+                                audio, turn_ended = self._gate.feed(part.inline_data.data)
+                                if audio:
+                                    await self.emit(audio)
+                                if turn_ended:
+                                    await self.emit({"type": "turn_complete"})
                     if sc.turn_complete:
                         await self.emit({"type": "turn_complete"})
                 if not got_any and not self._closed:
