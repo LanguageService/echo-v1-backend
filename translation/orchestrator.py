@@ -630,17 +630,19 @@ class TranslationOrchestrator:
             return {'success': False, 'error': str(e)}
 
     def translate_image(self, user, image_file, target_lang: str, source_lang: str = 'auto',
-                        title: Optional[str] = None, channel: str = 'UI') -> Dict[str, Any]:
+                        title: Optional[str] = None, channel: str = 'UI',
+                        generate_image: bool = False) -> Dict[str, Any]:
         """Read and translate an image now (used by the realtime socket and synchronous API calls)."""
         record, image_data, error = self.start_image_translation(
-            user, image_file, target_lang, source_lang, title=title, channel=channel)
+            user, image_file, target_lang, source_lang, title=title, channel=channel,
+            generate_image=generate_image)
         if error:
             return {'success': False, 'error': error, 'translation_id': str(record.id)}
         return self.run_image_translation(record, image_data, user=user)
 
     def start_image_translation(self, user, image_file, target_lang: str, source_lang: str = 'auto',
                                 title: Optional[str] = None, channel: str = 'UI',
-                                mode: str = TranslationMode.SHORT):
+                                mode: str = TranslationMode.SHORT, generate_image: bool = False):
         """Create the record, store the upload and check the wallet.
 
         Returns (record, image_bytes, error). ``error`` is a user-facing message and the record
@@ -661,6 +663,8 @@ class TranslationOrchestrator:
         image_file.seek(0)
         image_data = image_file.read()
         translation_record.metadata = {'mime_type': _image_mime_type(image_file, image_data)}
+        if generate_image:
+            translation_record.metadata['translated_image'] = {'status': 'pending'}
         translation_record.save(update_fields=['metadata'])
         # Save original image (cloud upload, falling back to local storage)
         self._save_input_image(
@@ -683,6 +687,14 @@ class TranslationOrchestrator:
                 translation_record.save()
                 return translation_record, image_data, error
         return translation_record, image_data, None
+
+    @staticmethod
+    def _translated_image_url(record) -> Optional[str]:
+        """Viewable URL of the translated picture (signed when it is in the private bucket)."""
+        url = record.translated_image_url or (record.translated_image.url if record.translated_image else None)
+        if url and url.startswith('http'):
+            url = cloud_storage.private_download_url(url) or url
+        return url
 
     # Models tried in order: a brief outage or rate limit on the main model should not fail the image.
     IMAGE_MODELS = ("gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
@@ -718,6 +730,119 @@ class TranslationOrchestrator:
                 last_error = e
             logger.warning(f"Image read attempt {attempt + 1} with {model} failed: {last_error}")
         raise last_error
+
+    # Redraws the picture with the translated text. Pro renders long passages and diacritics
+    # (e.g. Yoruba dots and tone marks) far more reliably; Flash is the cheaper fallback.
+    IMAGE_RENDER_MODELS = ("gemini-3-pro-image", "gemini-3-pro-image", "gemini-3.1-flash-image")
+
+    def _render_translated_image(self, image_data: bytes, mime_type: str, source_text: str,
+                                 translated_text: str, target_name: str):
+        """The picture with its text replaced by ``translated_text``. Returns (bytes, mime, model)."""
+        from google import genai
+        from google.genai import types
+        from django.conf import settings
+
+        models = getattr(settings, 'IMAGE_RENDER_MODELS', None) or self.IMAGE_RENDER_MODELS
+        prompt = (
+            f"Recreate this exact image with every piece of visible text replaced by its {target_name} "
+            "translation. Keep everything else identical: layout, aspect ratio, background, colours, "
+            "photos, decorations, logos, font styles, text sizes, alignment and emphasis (for example "
+            "words in a different colour or weight keep that colour or weight). Every line of text must "
+            f"be in {target_name}; do not leave any of the original language behind.\n"
+            f"Use exactly the translated text below, spelled exactly as given, including every accent, "
+            "tone mark, dot below and other diacritic.\n\n"
+            f"ORIGINAL TEXT:\n{source_text}\n\nTRANSLATED TEXT ({target_name}):\n{translated_text}\n\n"
+            "Leave logos, brand names and people's names unchanged. Do not add any text that is not in "
+            "the translation."
+        )
+        client = genai.Client(
+            api_key=settings.GEMINI_API_KEY,
+            http_options=types.HttpOptions(client_args={"http2": False}, timeout=180_000)
+        )
+        last_error: Exception = RuntimeError("No image was generated")
+        for attempt, model in enumerate(models):
+            if attempt:
+                time.sleep(2 * attempt)
+            try:
+                response = client.models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=image_data, mime_type=mime_type), prompt],
+                    config=types.GenerateContentConfig(response_modalities=["IMAGE", "TEXT"]),
+                )
+                parts = []
+                for candidate in response.candidates or []:
+                    parts += list(getattr(candidate.content, 'parts', None) or [])
+                images = [p for p in parts
+                          if getattr(p, 'inline_data', None) and getattr(p.inline_data, 'data', None)
+                          and not getattr(p, 'thought', False)]
+                if images:
+                    final = images[-1].inline_data
+                    return final.data, final.mime_type or 'image/png', model
+                last_error = RuntimeError(f"{model} returned no image")
+            except Exception as e:
+                last_error = e
+            logger.warning(f"Translated image attempt {attempt + 1} with {model} failed: {last_error}")
+        raise last_error
+
+    def _add_translated_image(self, translation_record: ImageTranslation, image_data: bytes,
+                              mime_type: str, target_name: str, user, channel: str) -> None:
+        """Generate, store and charge for the translated picture. Never fails the text result."""
+        from billing.metering import metering
+        from billing.services import BillingService
+        from decimal import Decimal
+
+        info = {'status': 'generating'}
+        translation_record.metadata = {**(translation_record.metadata or {}), 'translated_image': info}
+        billable = bool(user and not user.is_anonymous)
+        if billable:
+            quote = BillingService.quote(user, channel, 'IMGT', Decimal('1'))
+            if quote and not quote['affordable']:
+                info.update(status='skipped', error=(
+                    f"Not enough balance for the translated image ({quote['cost']} {quote['currency']}). "
+                    "The text translation is below."))
+                return
+        translation_record.save(update_fields=['metadata'])  # pollers see the text and "generating"
+
+        with metering() as meter:
+            try:
+                start = time.time()
+                rendered, rendered_mime, model = self._render_translated_image(
+                    image_data, mime_type, translation_record.ocr_text or '',
+                    translation_record.translated_text or '', target_name)
+            except Exception as e:
+                logger.exception(f"Translated image for {translation_record.id} failed: {e}")
+                info.update(status='failed', error="The translated image could not be created. "
+                                                   "The text translation is below.",
+                            detail=str(e)[:500])
+                # Billable runs already closed the outer meter on the text charge, so record the
+                # image's usage here; otherwise the outer meter records everything at the end.
+                if billable and meter.total_tokens:
+                    BillingService.record_usage(meter, user=user, channel=channel,
+                                                translation_type='IMGT', reference=str(translation_record.id))
+                return
+
+        ext = {'image/jpeg': 'jpg', 'image/webp': 'webp'}.get(rendered_mime, 'png')
+        url = None
+        try:
+            url = cloud_storage.upload_image_output_file(rendered, str(translation_record.user_id or 'anon'), ext)
+        except Exception as e:
+            logger.error(f"Translated image upload failed: {e}")
+        if url:
+            translation_record.translated_image_url = url
+        else:
+            translation_record.translated_image.save(
+                f"translated_{translation_record.id}.{ext}", ContentFile(rendered), save=False)
+        info.update(status='done', model=model, seconds=round(time.time() - start, 1))
+
+        if billable:
+            res = BillingService.calculate_and_deduct_cost(
+                user, channel, 'IMGT', Decimal('1'), reference=translation_record.id, meter=meter)
+            if res['success']:
+                translation_record.billing_cost_deducted = (
+                    (translation_record.billing_cost_deducted or Decimal('0')) + res['cost_deducted'])
+                info['cost'] = str(res['cost_deducted'])
+            else:
+                logger.warning(f"Translated image {translation_record.id}: billing failed: {res.get('error')}")
 
     @metered('IMG')
     def run_image_translation(self, translation_record: ImageTranslation, image_data: bytes,
@@ -790,6 +915,11 @@ class TranslationOrchestrator:
                 else:
                     logger.warning(f"Image translation {translation_record.id}: billing failed: {billing_res.get('error')}")
 
+            if (translation_record.metadata or {}).get('translated_image'):
+                translation_record.save()  # the text is ready: show it while the picture is drawn
+                self._add_translated_image(translation_record, image_data, mime_type, target_name,
+                                           user, channel)
+
             translation_record.status = TranslationStatus.COMPLETED
             translation_record.error_message = None
             translation_record.total_processing_time = time.time() - start_time
@@ -812,7 +942,9 @@ class TranslationOrchestrator:
                 'ocr_text': ocr_text,
                 'translated_text': translated_text,
                 'image_url': image_url,
-                'cost': str(cost),
+                'translated_image_url': self._translated_image_url(translation_record),
+                'translated_image': (translation_record.metadata or {}).get('translated_image'),
+                'cost': str(translation_record.billing_cost_deducted or cost),
                 'currency': currency,
                 'total_processing_time': round(translation_record.total_processing_time, 2),
             }

@@ -116,6 +116,9 @@ class ImageTranslation(BaseTranslation):
     original_image_url = models.URLField(blank=True, null=True)
     ocr_text = models.TextField(null=True, blank=True)
     translated_text = models.TextField(null=True, blank=True)
+    # The original picture redrawn with the translated text (optional, generated after the text).
+    translated_image = models.ImageField(upload_to='translations/images/translated/', null=True, blank=True)
+    translated_image_url = models.URLField(max_length=1000, blank=True, null=True)
     
     class Meta(BaseTranslation.Meta):
         verbose_name_plural = "Image Translations"

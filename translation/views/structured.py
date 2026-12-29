@@ -745,6 +745,9 @@ class ImageTranslationViewSet(mixins.CreateModelMixin, BaseTranslationViewSet):
         is_api = request_developer_app(request) is not None
         channel = 'API' if is_api else 'UI'
         mode = data.get('mode') or (TranslationMode.SHORT if is_api else TranslationMode.LARGE)
+        generate_image = data.get('generate_image')
+        if generate_image is None:
+            generate_image = not is_api
 
         orchestrator = TranslationOrchestrator()
         if mode != TranslationMode.LARGE:
@@ -755,6 +758,7 @@ class ImageTranslationViewSet(mixins.CreateModelMixin, BaseTranslationViewSet):
                 source_lang=data.get('source_language', 'auto'),
                 title=data.get('title') or None,
                 channel=channel,
+                generate_image=generate_image,
             )
             return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
 
@@ -772,6 +776,7 @@ class ImageTranslationViewSet(mixins.CreateModelMixin, BaseTranslationViewSet):
             title=data.get('title') or None,
             channel=channel,
             mode=TranslationMode.LARGE,
+            generate_image=generate_image,
         )
         if error:
             return Response({'success': False, 'error': error, 'translation_id': str(record.id)},

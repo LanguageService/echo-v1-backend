@@ -17,6 +17,8 @@ class Command(BaseCommand):
             {'channel': 'UI', 'translation_type': 'DOC', 'cost_per_unit': '0.001', 'unit_name': '1k_chars'},
             # Images (read text + translate): per image
             {'channel': 'UI', 'translation_type': 'IMG', 'cost_per_unit': '0.01', 'unit_name': 'image'},
+            # Translated image (the picture redrawn with the translation): per image
+            {'channel': 'UI', 'translation_type': 'IMGT', 'cost_per_unit': '0.30', 'unit_name': 'image'},
             
             # API (Developer)
             {'channel': 'API', 'translation_type': 'STS', 'cost_per_unit': '0.08'},
@@ -25,6 +27,7 @@ class Command(BaseCommand):
             {'channel': 'API', 'translation_type': 'TTS', 'cost_per_unit': '0.015'},
             {'channel': 'API', 'translation_type': 'DOC', 'cost_per_unit': '0.0015', 'unit_name': '1k_chars'},
             {'channel': 'API', 'translation_type': 'IMG', 'cost_per_unit': '0.015', 'unit_name': 'image'},
+            {'channel': 'API', 'translation_type': 'IMGT', 'cost_per_unit': '0.30', 'unit_name': 'image'},
         ]
 
         count = 0
