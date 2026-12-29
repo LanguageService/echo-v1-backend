@@ -18,6 +18,7 @@ from decimal import Decimal
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from billing.metering import metered
 from typing import Dict, Any, Optional, BinaryIO, List
 from google import genai
 from google.genai import types
@@ -1047,6 +1048,7 @@ class DocumentTranslationService(GeminiService):
             'processing_time': time.time() - start_time
         }
 
+    @metered('DOC')
     def process_document_translation(self, translation_id: str, local_file_path: str = None) -> Dict[str, Any]:
         """
         Background processing logic for document translation.
@@ -1298,7 +1300,8 @@ class DocumentTranslationService(GeminiService):
             return
         from billing.services import BillingService
         res = BillingService.calculate_and_deduct_cost(
-            translation_record.user, translation_record.channel or 'UI', 'DOC', quote['units'])
+            translation_record.user, translation_record.channel or 'UI', 'DOC', quote['units'],
+            reference=translation_record.id)
         translation_record.units_processed = quote['units']
         if res.get('success'):
             translation_record.billing_cost_deducted = res['cost_deducted']

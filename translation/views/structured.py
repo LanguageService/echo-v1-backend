@@ -191,7 +191,8 @@ class TextTranslationViewSet(BaseTranslationViewSet):
             source_lang=serializer.validated_data.get('source_language', 'auto'),
             is_sms=serializer.validated_data.get('is_sms', False),
             mode=TranslationMode.SHORT,
-            title=request.data.get('title')
+            title=request.data.get('title'),
+            channel='API' if request_developer_app(request) else 'UI',
         )
         return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
 
@@ -371,7 +372,8 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
             source_lang=serializer.validated_data.get('source_language', 'auto'),
             mode=TranslationMode.SHORT,
             original_file_url=serializer.validated_data.get('original_file_url'),
-            title=request.data.get('title')
+            title=request.data.get('title'),
+            channel='API' if request_developer_app(request) else 'UI',
         )
         return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
 
@@ -576,7 +578,8 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
                 mode=TranslationMode.SHORT,
                 session_id=serializer.validated_data.get('session_id'),
                 original_file_url=serializer.validated_data.get('original_file_url'),
-                title=request.data.get('title')
+                title=request.data.get('title'),
+                channel='API' if request_developer_app(request) else 'UI',
             )
             return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
         else:
@@ -670,7 +673,8 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
                 voice=serializer.validated_data.get('voice'),
                 mode=TranslationMode.SHORT,
                 session_id=serializer.validated_data.get('session_id'),
-                title=request.data.get('title')
+                title=request.data.get('title'),
+                channel='API' if request_developer_app(request) else 'UI',
             )
             return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
         else:
