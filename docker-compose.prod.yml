@@ -36,6 +36,9 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - static_volume:/app/staticfiles_build
+      # Shared with celery_worker: document uploads are written here by the web
+      # container and read by the worker.
+      - media_volume:/app/media
     depends_on:
       redis:
         condition: service_healthy
@@ -49,6 +52,8 @@ services:
       - .env
     environment:
       <<: *app-env
+    volumes:
+      - media_volume:/app/media
     depends_on:
       redis:
         condition: service_healthy
@@ -68,3 +73,4 @@ services:
 
 volumes:
   static_volume:
+  media_volume:
