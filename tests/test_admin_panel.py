@@ -161,6 +161,26 @@ class AdminPanelTests(APITestCase):
         self.client.force_authenticate(self.bob)
         self.assertEqual(self.client.get(f"{BASE}/overview/").status_code, 403)
 
+    def test_customer_with_admin_access_stays_a_customer(self):
+        """is_admin adds the panel on top of a normal customer account; nothing else changes."""
+        from billing.services import is_billing_exempt
+        self.bob.is_admin = True
+        self.bob.save(update_fields=["is_admin"])
+        self.assertEqual(self.bob.user_type, "customer")
+        self.assertFalse(is_billing_exempt(self.bob))  # still pays for translations
+        self.client.force_authenticate(self.bob)
+        self.assertEqual(self.client.get(f"{BASE}/overview/").status_code, 200)
+        # their own wallet history shows only their own transactions
+        mine = Transaction.objects.create(wallet=Wallet.fetch_for_user(self.bob), amount=Decimal("3"), type="TOPUP", flow="CREDIT")
+        r = self.client.get("/api/v1/wallet/transactions/")
+        self.assertEqual(r.status_code, 200, r.content)
+        body = r.json()
+        rows = body.get("results", body) if isinstance(body, dict) else body
+        own = {str(t.id) for t in Transaction.objects.filter(wallet__user=self.bob)}
+        self.assertIn(str(mine.id), own)
+        self.assertEqual({str(t["id"]) for t in rows}, own)
+        self.assertLess(len(own), Transaction.objects.count())  # others exist but are hidden
+
     def test_users_cannot_promote_themselves_via_profile_update(self):
         self.client.force_authenticate(self.bob)
         r = self.client.patch(f"/api/v1/user/users/{self.bob.id}/", {
