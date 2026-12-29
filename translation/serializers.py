@@ -210,6 +210,13 @@ class ImageTranslationRequestSerializer(serializers.Serializer):
     target_language = serializers.CharField(max_length=10, default='en')
     source_language = serializers.CharField(max_length=10, default='auto')
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+    mode = serializers.ChoiceField(
+        choices=['SHORT', 'LARGE'], required=False,
+        help_text="SHORT waits and returns the translation. LARGE returns at once with a "
+                  "translation_id; poll GET /translations/image/{id}/ or use webhook_url. "
+                  "Default: SHORT for API keys, LARGE in the Echo app.")
+    webhook_url = serializers.URLField(required=False, allow_blank=True,
+                                       help_text="LARGE mode, API keys only: notified when the image is done.")
 
     def validate_image(self, image):
         ext = (image.name.rsplit('.', 1)[-1] if '.' in (image.name or '') else '').lower()

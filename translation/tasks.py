@@ -12,6 +12,7 @@ from celery import shared_task
 from django.contrib.auth import get_user_model
 from .services import AsyncVoiceTranslationService
 from .models import UserSettings
+from .choices import TranslationStatus
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
@@ -311,3 +312,58 @@ def async_tts_task(self, user_id: int, text: str, source_language: str,
                 error_message=str(e)
             )
         raise
+
+
+def _load_image_bytes(record, local_file_path: Optional[str]) -> bytes:
+    """The uploaded image: the shared temp file first, then wherever the record stored it."""
+    import os
+    import tempfile
+
+    if local_file_path and os.path.exists(local_file_path):
+        with open(local_file_path, 'rb') as f:
+            return f.read()
+    if record.original_image:
+        with record.original_image.open('rb') as f:
+            return f.read()
+    if record.original_image_url:
+        from .cloud_storage import cloud_storage
+        with tempfile.NamedTemporaryFile(suffix='.img') as tmp:
+            if cloud_storage.download_file(record.original_image_url, tmp.name):
+                with open(tmp.name, 'rb') as f:
+                    return f.read()
+    raise FileNotFoundError(f"Uploaded image for {record.id} is no longer available")
+
+
+@shared_task(bind=True)
+def async_image_translation_task(self, translation_id: str, local_file_path: Optional[str] = None) -> Dict[str, Any]:
+    """Read and translate an uploaded image in the background.
+
+    Not auto-retried: transient Gemini errors are retried inside the orchestrator, and a
+    second run after a charge would bill twice.
+    """
+    import os
+    from .models import ImageTranslation
+    from .orchestrator import TranslationOrchestrator
+
+    record = ImageTranslation.objects.select_related('user').filter(id=translation_id).first()
+    try:
+        if record is None:
+            logger.warning(f"Image translation {translation_id} no longer exists")
+            return {'success': False, 'error': 'not found'}
+        if record.status in (TranslationStatus.COMPLETED, TranslationStatus.FAILED):
+            return {'success': record.status == TranslationStatus.COMPLETED, 'translation_id': translation_id}
+        try:
+            image_data = _load_image_bytes(record, local_file_path)
+        except Exception as e:
+            logger.error(f"Image translation {translation_id}: could not load the image: {e}")
+            record.status = TranslationStatus.FAILED
+            record.error_message = "The uploaded image could not be read. Please upload it again."
+            record.save()
+            return {'success': False, 'error': record.error_message, 'translation_id': translation_id}
+        return TranslationOrchestrator().run_image_translation(record, image_data, user=record.user)
+    finally:
+        if local_file_path:
+            try:
+                os.remove(local_file_path)
+            except OSError:
+                pass

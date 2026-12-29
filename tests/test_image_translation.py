@@ -49,7 +49,7 @@ class ImageTranslationAPITests(APITestCase):
         return Wallet.fetch_for_user(self.user).balance
 
     def post(self, **extra):
-        data = {"image": jpeg(), "target_language": "yo", **extra}
+        data = {"image": jpeg(), "target_language": "yo", "mode": "SHORT", **extra}
         return self.client.post(URL, data, format="multipart")
 
     @patch("google.genai.Client")
@@ -137,10 +137,101 @@ class ImageTranslationAPITests(APITestCase):
         app = DeveloperApp.objects.create(user=self.user, name="shop")
         self.client.force_authenticate(None)
         self.client.credentials(HTTP_X_CLIENT_ID=app.client_id, HTTP_X_CLIENT_SECRET=app.client_secret)
-        r = self.post()
+        r = self.post(mode="")  # API keys default to waiting for the result
         self.assertEqual(r.status_code, 201, r.content)
         self.assertEqual((Decimal(r.json()["cost"]), r.json()["currency"]), (Decimal("0.015"), "USD"))
         self.assertEqual(ImageTranslation.objects.get().channel, "API")
+
+
+def run_task_now(*args):
+    from translation.tasks import async_image_translation_task
+    return async_image_translation_task(*args)
+
+
+@patch("translation.views.structured.async_image_translation_task.delay", side_effect=run_task_now)
+class BackgroundImageTranslationTests(APITestCase):
+    """The Echo app sends images to the background worker and polls the record."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="bg-img@example.com", password="x-12345678")
+        self.user.is_active = True
+        self.user.save()
+        self.client.force_authenticate(self.user)
+        wallet = Wallet.fetch_for_user(self.user)
+        wallet.balance = Decimal("5")
+        wallet.save()
+
+    def start(self, **extra):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(URL, {"image": jpeg(), "target_language": "yo", **extra}, format="multipart")
+
+    @patch("google.genai.Client")
+    def test_app_default_runs_in_background_and_record_completes(self, client, delay):
+        client.return_value.models.generate_content.return_value = gemini_reply(GOOD)
+        r = self.start()
+        self.assertEqual(r.status_code, 202, r.content)
+        body = r.json()
+        self.assertEqual(body["status"], "PENDING")
+        self.assertEqual(body["translation"]["mode"], "LARGE")
+        delay.assert_called_once()
+        tid, path = delay.call_args.args
+        import os
+        self.assertFalse(os.path.exists(path))  # temp upload cleaned up
+
+        rec = self.client.get(f"{URL}{tid}/").json()
+        self.assertEqual((rec["status"], rec["ocr_text"], rec["translated_text"]),
+                         ("COMPLETED", "Welcome to the market", "Ẹ kú àbọ̀ sí ọjà"))
+        self.assertEqual(Decimal(rec["billing_cost_deducted"]), Decimal("0.01"))
+        self.assertEqual(Wallet.fetch_for_user(self.user).balance, Decimal("4.99"))
+        part, _ = client.return_value.models.generate_content.call_args.kwargs["contents"]
+        self.assertEqual(part.inline_data.mime_type, "image/jpeg")
+
+    @patch("translation.orchestrator.time.sleep")
+    @patch("google.genai.Client")
+    def test_transient_gemini_errors_are_retried(self, client, _sleep, delay):
+        from google.genai import errors
+        busy = errors.ServerError(503, {"error": {"message": "The model is overloaded."}})
+        client.return_value.models.generate_content.side_effect = [busy, gemini_reply(GOOD)]
+        tid = self.start().json()["translation_id"]
+        self.assertEqual(ImageTranslation.objects.get(id=tid).status, "COMPLETED")
+        self.assertEqual(client.return_value.models.generate_content.call_count, 2)
+
+    @patch("translation.orchestrator.time.sleep")
+    @patch("google.genai.Client")
+    def test_failure_is_saved_on_the_record_and_not_charged(self, client, _sleep, delay):
+        client.return_value.models.generate_content.side_effect = RuntimeError("connection reset")
+        tid = self.start().json()["translation_id"]
+        rec = ImageTranslation.objects.get(id=tid)
+        self.assertEqual((rec.status, rec.error_message), ("FAILED", "Image translation failed. Please try again."))
+        self.assertIn("connection reset", rec.metadata["error_detail"])
+        self.assertEqual(client.return_value.models.generate_content.call_count, 3)
+        self.assertEqual(Wallet.fetch_for_user(self.user).balance, Decimal("5"))
+
+    @patch("google.genai.Client")
+    def test_low_balance_is_refused_before_queueing(self, client, delay):
+        wallet = Wallet.fetch_for_user(self.user)
+        wallet.balance = Decimal("0.005")
+        wallet.save()
+        r = self.start()
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Insufficient wallet balance", r.json()["error"])
+        delay.assert_not_called()
+
+    @patch("api_keys.webhooks.deliver_webhook.delay")
+    @patch("google.genai.Client")
+    def test_api_large_mode_sends_an_image_webhook(self, client, deliver, delay):
+        client.return_value.models.generate_content.return_value = gemini_reply(GOOD)
+        app = DeveloperApp.objects.create(user=self.user, name="shop")
+        self.client.force_authenticate(None)
+        self.client.credentials(HTTP_X_CLIENT_ID=app.client_id, HTTP_X_CLIENT_SECRET=app.client_secret)
+        with patch("api_keys.webhooks.validate_webhook_url", side_effect=lambda u: u):
+            r = self.start(mode="LARGE", webhook_url="https://hooks.example.com/echo")
+        self.assertEqual(r.status_code, 202, r.content)
+        deliver.assert_called_once()
+        payload = json.loads(deliver.call_args.args[1])
+        self.assertEqual(payload["event_type"], "image.translation.completed")
+        self.assertEqual(payload["data"]["source_text"], "Welcome to the market")
+        self.assertEqual(payload["data"]["translated_text"], "Ẹ kú àbọ̀ sí ọjà")
 
 
 class ImageHelpersTests(APITestCase):
