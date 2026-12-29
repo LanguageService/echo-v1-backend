@@ -121,11 +121,27 @@ class TextShortRequestSerializer(serializers.Serializer):
     is_sms = serializers.BooleanField(default=False)
 
 class TextLargeRequestSerializer(serializers.Serializer):
+    """Upload a document: .pdf, .docx, .epub, .txt, .md, .csv or .xlsx."""
+    webhook_url = serializers.URLField(
+        required=False, allow_blank=True,
+        help_text="API keys only: public https:// URL that receives a signed POST when the job "
+                  "completes or fails (in addition to webhooks registered for the key).")
     file = serializers.FileField(required=False, allow_null=True)
     original_file_url = serializers.URLField(required=False, allow_null=True, allow_blank=True, default='')
     target_language = serializers.CharField(max_length=10, default='en')
     source_language = serializers.CharField(max_length=10, default='auto')
     title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    SUPPORTED_DOCUMENT_EXTENSIONS = ('pdf', 'docx', 'epub', 'txt', 'md', 'csv', 'xlsx')
+
+    def validate_file(self, file):
+        if file is not None:
+            ext = file.name.rsplit('.', 1)[-1].lower() if '.' in (file.name or '') else ''
+            if ext not in self.SUPPORTED_DOCUMENT_EXTENSIONS:
+                raise serializers.ValidationError(
+                    f"Unsupported file type '.{ext}'. Supported: "
+                    + ", ".join(f".{e}" for e in self.SUPPORTED_DOCUMENT_EXTENSIONS))
+        return file
 
     def validate(self, data):
         file = data.get('file')
@@ -154,6 +170,10 @@ class SpeechShortRequestSerializer(serializers.Serializer):
         return data
 
 class SpeechLargeRequestSerializer(serializers.Serializer):
+    webhook_url = serializers.URLField(
+        required=False, allow_blank=True,
+        help_text="API keys only: public https:// URL that receives a signed POST when the job "
+                  "completes or fails (in addition to webhooks registered for the key).")
     audio_file = serializers.FileField(required=False, allow_null=True)
     original_file_url = serializers.URLField(required=False, allow_null=True, allow_blank=True, default='')
     target_language = serializers.CharField(max_length=10, default='en')
@@ -175,6 +195,10 @@ class ImageTranslationRequestSerializer(serializers.Serializer):
     target_language = serializers.CharField(max_length=10, default='en')
     source_language = serializers.CharField(max_length=10, default='auto')
 class STTRequestSerializer(serializers.Serializer):
+    webhook_url = serializers.URLField(
+        required=False, allow_blank=True,
+        help_text="API keys only: public https:// URL that receives a signed POST when the job "
+                  "completes or fails (in addition to webhooks registered for the key).")
     audio_file = serializers.FileField(required=False, allow_null=True)
     source_language = serializers.CharField(max_length=10, default='auto')
     target_language = serializers.CharField(max_length=10, default='auto')
@@ -192,6 +216,10 @@ class STTRequestSerializer(serializers.Serializer):
         return data
 
 class TTSRequestSerializer(serializers.Serializer):
+    webhook_url = serializers.URLField(
+        required=False, allow_blank=True,
+        help_text="API keys only: public https:// URL that receives a signed POST when the job "
+                  "completes or fails (in addition to webhooks registered for the key).")
     text = serializers.CharField(required=True)
     source_language = serializers.CharField(max_length=10, default='en')
     target_language = serializers.CharField(max_length=10, default='en')

@@ -28,7 +28,7 @@ class EmailDispatcherSmokeTestCase(TestCase):
         sent_email = mail.outbox[0]
         
         self.assertEqual(sent_email.to, [self.user.email])
-        self.assertIn("Welcome to ECHO 🎉", sent_email.subject)
+        self.assertIn("Welcome to LET US ECHO 🎉", sent_email.subject)
         
         # Verify HTML body is present
         self.assertTrue(len(sent_email.alternatives) > 0)
@@ -44,7 +44,7 @@ class EmailDispatcherSmokeTestCase(TestCase):
         sent_email = mail.outbox[0]
         
         self.assertEqual(sent_email.to, [self.user.email])
-        self.assertIn("Verify your ECHO email address", sent_email.subject)
+        self.assertIn("Verify your LET US ECHO email address", sent_email.subject)
         
         html_content = sent_email.alternatives[0][0]
         self.assertIn("123456", html_content)
@@ -57,7 +57,7 @@ class EmailDispatcherSmokeTestCase(TestCase):
         sent_email = mail.outbox[0]
         
         self.assertEqual(sent_email.to, [self.user.email])
-        self.assertIn("Reset your ECHO password", sent_email.subject)
+        self.assertIn("Reset your LET US ECHO password", sent_email.subject)
         
         html_content = sent_email.alternatives[0][0]
         self.assertIn("654321", html_content)

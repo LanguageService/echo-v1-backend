@@ -91,6 +91,12 @@ class WebhookListCreateView(APIView):
         except DeveloperApp.DoesNotExist:
             return Response({"error": "API key not found"}, status=status.HTTP_404_NOT_FOUND)
 
+        from .webhooks import WebhookURLError, validate_webhook_url
+        try:
+            url = validate_webhook_url(url)
+        except WebhookURLError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
         webhook = WebhookEndpoint.objects.create(developer_app=app, url=url)
         return Response(_serialize_webhook(webhook, include_secret=True), status=status.HTTP_201_CREATED)
 

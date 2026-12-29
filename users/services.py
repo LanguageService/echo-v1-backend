@@ -12,6 +12,7 @@ from django.core.mail import send_mail
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.db import models
 # from allauth.account.adapter import DefaultAccountAdapter
 # from allauth.account.models import EmailAddress
 # from ..users_.models import EmailVerificationOTP, UserProfile
@@ -439,7 +440,8 @@ class UserStatsService:
     def get_user_statistics(user=None):
         """Get user-specific or overall statistics"""
         from ocr_app.models import OCRResult, TranslationFailureLog
-        from translation.models import Translation
+        from translation.models import SpeechTranslation as VoiceTranslation  # voice stats
+        from translation.choices import TranslationStatus
         from datetime import timedelta
         
         now = timezone.now()
@@ -458,30 +460,31 @@ class UserStatsService:
     def _get_user_specific_stats(user, today, week_ago, month_ago):
         """Get statistics for a specific user"""
         from ocr_app.models import OCRResult, TranslationFailureLog
-        from translation.models import Translation
+        from translation.models import SpeechTranslation as VoiceTranslation  # voice stats
+        from translation.choices import TranslationStatus
         
         # OCR Statistics
         user_ocr_total = OCRResult.objects.filter(user=user).count()
         user_ocr_success = OCRResult.objects.filter(user=user, original_text__isnull=False).count()
         user_ocr_failed = user_ocr_total - user_ocr_success
-        user_ocr_today = OCRResult.objects.filter(user=user, created_at__date=today).count()
-        user_ocr_week = OCRResult.objects.filter(user=user, created_at__gte=week_ago).count()
-        user_ocr_month = OCRResult.objects.filter(user=user, created_at__gte=month_ago).count()
+        user_ocr_today = OCRResult.objects.filter(user=user, date_created__date=today).count()
+        user_ocr_week = OCRResult.objects.filter(user=user, date_created__gte=week_ago).count()
+        user_ocr_month = OCRResult.objects.filter(user=user, date_created__gte=month_ago).count()
         
         # Voice Translation Statistics  
-        user_voice_total = Translation.objects.filter(user=user).count()
-        user_voice_success = Translation.objects.filter(user=user, translated_text__isnull=False).count()
+        user_voice_total = VoiceTranslation.objects.filter(user=user).count()
+        user_voice_success = VoiceTranslation.objects.filter(user=user, status=TranslationStatus.COMPLETED).count()
         user_voice_failed = user_voice_total - user_voice_success
-        user_voice_today = Translation.objects.filter(user=user, created_at__date=today).count()
-        user_voice_week = Translation.objects.filter(user=user, created_at__gte=week_ago).count()
-        user_voice_month = Translation.objects.filter(user=user, created_at__gte=month_ago).count()
+        user_voice_today = VoiceTranslation.objects.filter(user=user, date_created__date=today).count()
+        user_voice_week = VoiceTranslation.objects.filter(user=user, date_created__gte=week_ago).count()
+        user_voice_month = VoiceTranslation.objects.filter(user=user, date_created__gte=month_ago).count()
         
         # Calculate average confidence scores
         user_ocr_avg_confidence = OCRResult.objects.filter(
             user=user, confidence_score__isnull=False
         ).aggregate(avg_confidence=models.Avg('confidence_score'))['avg_confidence'] or 0
         
-        user_voice_avg_confidence = Translation.objects.filter(
+        user_voice_avg_confidence = VoiceTranslation.objects.filter(
             user=user, confidence_score__isnull=False
         ).aggregate(avg_confidence=models.Avg('confidence_score'))['avg_confidence'] or 0
         
@@ -490,16 +493,16 @@ class UserStatsService:
             user=user, processing_time__isnull=False
         ).aggregate(avg_time=models.Avg('processing_time'))['avg_time'] or 0
         
-        user_voice_avg_time = Translation.objects.filter(
-            user=user, processing_time__isnull=False
-        ).aggregate(avg_time=models.Avg('processing_time'))['avg_time'] or 0
+        user_voice_avg_time = VoiceTranslation.objects.filter(
+            user=user, total_processing_time__gt=0
+        ).aggregate(avg_time=models.Avg('total_processing_time'))['avg_time'] or 0
         
         return {
             'user_info': {
                 'email': user.email,
-                'member_since': user.date_joined.isoformat(),
+                'member_since': user.date_created.isoformat(),
                 'last_login': user.last_login.isoformat() if user.last_login else None,
-                'email_verified': user.email_verified,
+                'email_verified': user.is_verified,
             },
             'ocr_stats': {
                 'total_processed': user_ocr_total,
@@ -535,11 +538,12 @@ class UserStatsService:
     def _get_admin_statistics(today, week_ago, month_ago):
         """Get system-wide statistics for admin"""
         from ocr_app.models import OCRResult, TranslationFailureLog
-        from translation.models import Translation
+        from translation.models import SpeechTranslation as VoiceTranslation  # voice stats
+        from translation.choices import TranslationStatus
         
         # User Statistics
         total_users = User.objects.count()
-        verified_users = User.objects.filter(email_verified=True).count()
+        verified_users = User.objects.filter(is_verified=True).count()
         active_today = User.objects.filter(last_login__date=today).count()
         active_week = User.objects.filter(last_login__gte=week_ago).count()
         active_month = User.objects.filter(last_login__gte=month_ago).count()
@@ -548,21 +552,21 @@ class UserStatsService:
         total_ocr = OCRResult.objects.count()
         ocr_success = OCRResult.objects.filter(original_text__isnull=False).count()
         ocr_failed = total_ocr - ocr_success
-        ocr_today = OCRResult.objects.filter(created_at__date=today).count()
-        ocr_week = OCRResult.objects.filter(created_at__gte=week_ago).count()
-        ocr_month = OCRResult.objects.filter(created_at__gte=month_ago).count()
+        ocr_today = OCRResult.objects.filter(date_created__date=today).count()
+        ocr_week = OCRResult.objects.filter(date_created__gte=week_ago).count()
+        ocr_month = OCRResult.objects.filter(date_created__gte=month_ago).count()
         
         # Voice Translation Statistics
-        total_voice = Translation.objects.count()
-        voice_success = Translation.objects.filter(translated_text__isnull=False).count()
+        total_voice = VoiceTranslation.objects.count()
+        voice_success = VoiceTranslation.objects.filter(status=TranslationStatus.COMPLETED).count()
         voice_failed = total_voice - voice_success
-        voice_today = Translation.objects.filter(created_at__date=today).count()
-        voice_week = Translation.objects.filter(created_at__gte=week_ago).count()
-        voice_month = Translation.objects.filter(created_at__gte=month_ago).count()
+        voice_today = VoiceTranslation.objects.filter(date_created__date=today).count()
+        voice_week = VoiceTranslation.objects.filter(date_created__gte=week_ago).count()
+        voice_month = VoiceTranslation.objects.filter(date_created__gte=month_ago).count()
         
         # Translation Failure Statistics
         total_failures = TranslationFailureLog.objects.count()
-        failures_today = TranslationFailureLog.objects.filter(created_at__date=today).count()
+        failures_today = TranslationFailureLog.objects.filter(date_created__date=today).count()
         
         # Popular languages
         from django.db.models import Count
@@ -572,7 +576,7 @@ class UserStatsService:
             count=Count('detected_language')
         ).order_by('-count')[:5]
         
-        popular_voice_languages = Translation.objects.values('original_language').annotate(
+        popular_voice_languages = VoiceTranslation.objects.values('original_language').annotate(
             count=Count('original_language')
         ).order_by('-count')[:5]
         
@@ -644,11 +648,11 @@ class SecurityService:
     def check_account_security(user, request_ip=None):
         """Check account security status"""
         # Check if account is locked
-        if user.is_account_locked():
+        if user.account_locked_until and user.account_locked_until > timezone.now():
             return False, f"Account locked until {user.account_locked_until}"
         
         # Check if email is verified
-        if not user.email_verified:
+        if not user.is_verified:
             return False, "Please verify your email first"
         
         return True, "Account security check passed"

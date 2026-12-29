@@ -13,12 +13,15 @@ class Command(BaseCommand):
             {'channel': 'UI', 'translation_type': 'STT', 'cost_per_unit': '0.02'},
             {'channel': 'UI', 'translation_type': 'TTT', 'cost_per_unit': '1.00'},
             {'channel': 'UI', 'translation_type': 'TTS', 'cost_per_unit': '0.01'},
+            # Documents & e-books: per 1,000 source characters (same rate as TTT per million)
+            {'channel': 'UI', 'translation_type': 'DOC', 'cost_per_unit': '0.001', 'unit_name': '1k_chars'},
             
             # API (Developer)
             {'channel': 'API', 'translation_type': 'STS', 'cost_per_unit': '0.08'},
             {'channel': 'API', 'translation_type': 'STT', 'cost_per_unit': '0.03'},
             {'channel': 'API', 'translation_type': 'TTT', 'cost_per_unit': '1.50'},
             {'channel': 'API', 'translation_type': 'TTS', 'cost_per_unit': '0.015'},
+            {'channel': 'API', 'translation_type': 'DOC', 'cost_per_unit': '0.0015', 'unit_name': '1k_chars'},
         ]
 
         count = 0
@@ -26,7 +29,8 @@ class Command(BaseCommand):
             obj, created = PricingConfig.objects.update_or_create(
                 channel=config['channel'],
                 translation_type=config['translation_type'],
-                defaults={'cost_per_unit': Decimal(config['cost_per_unit'])}
+                defaults={'cost_per_unit': Decimal(config['cost_per_unit']),
+                          **({'unit_name': config['unit_name']} if 'unit_name' in config else {})}
             )
             action = "Created" if created else "Updated"
             self.stdout.write(self.style.SUCCESS(f"{action}: {obj.channel} - {obj.translation_type} = ${obj.cost_per_unit}"))

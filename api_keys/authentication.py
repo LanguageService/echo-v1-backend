@@ -9,6 +9,13 @@ class DeveloperTokenAuthentication(authentication.BaseAuthentication):
     X-Client-Id: ...
     X-Client-Secret: ...
     """
+    def authenticate_header(self, request):
+        # DRF only answers 401 (instead of 403) when the first authentication class names a
+        # challenge. This class is first in DEFAULT_AUTHENTICATION_CLASSES, so without this
+        # every missing, expired or invalid credential came back as 403, and clients
+        # (e.g. the mobile app's token refresh on 401) never reacted.
+        return 'Bearer realm="api"'
+
     def authenticate(self, request):
         client_id = request.headers.get('X-Client-Id')
         client_secret = request.headers.get('X-Client-Secret')
@@ -27,5 +34,6 @@ class DeveloperTokenAuthentication(authentication.BaseAuthentication):
         # Attach channel to the request so downstream logic knows it's an API request
         request.channel = 'API'
         
-        # Attach the app user to the request
-        return (app.user, None)
+        # request.user is the app's owner; request.auth is the DeveloperApp itself, so
+        # views can tell which app made the call (webhooks, metered API billing).
+        return (app.user, app)

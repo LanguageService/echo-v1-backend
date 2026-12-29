@@ -1,5 +1,7 @@
+import logging
 import time
 from django.db import transaction
+from api_keys.webhooks import request_developer_app
 from rest_framework import viewsets, status, permissions, mixins, serializers
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
@@ -21,10 +23,43 @@ from ..tasks import async_ebook_translation_task, async_voice_translation_task, 
 from ..models import AnonymousTrial
 
 def get_client_ip(request):
+    """The visitor's IP, as added by our nginx (the only proxy in front of the app).
+
+    nginx appends the address it saw to X-Forwarded-For, so the *last* entry is the
+    trustworthy one; anything before it was sent by the client and can be forged
+    (the first entry would let anyone reset their free-trial count at will).
+    """
     x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
     if x_forwarded_for:
-        return x_forwarded_for.split(',')[0].strip()
+        return x_forwarded_for.split(',')[-1].strip()
     return request.META.get('REMOTE_ADDR')
+
+logger = logging.getLogger(__name__)
+
+
+def webhook_url_error(request):
+    """400 response if the request carries an unsafe webhook_url, else None."""
+    from api_keys.webhooks import WebhookURLError, validate_webhook_url
+
+    url = (request.data.get('webhook_url') or '').strip() if hasattr(request, 'data') else ''
+    if not url:
+        return None
+    try:
+        validate_webhook_url(url)
+    except WebhookURLError as e:
+        return Response({"error": "INVALID_WEBHOOK_URL", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    return None
+
+
+def register_webhook(request, translation, kind):
+    """Remember to notify the API caller's webhook(s) when this background job finishes."""
+    from api_keys.webhooks import WebhookURLError, register_job
+
+    try:
+        register_job(request, translation, kind)
+    except WebhookURLError as e:  # validated already; DNS changed in between
+        logger.warning(f"Webhook not registered for {translation.pk}: {e}")
+
 
 def check_and_increment_trial(request):
     if getattr(request.user, 'is_authenticated', False):
@@ -150,6 +185,8 @@ class TextTranslationViewSet(BaseTranslationViewSet):
         """Document/Large text translation"""
         trial_response = check_and_increment_trial(request)
         if trial_response: return trial_response
+        webhook_error = webhook_url_error(request)
+        if webhook_error: return webhook_error
 
         import os
         import tempfile
@@ -174,7 +211,8 @@ class TextTranslationViewSet(BaseTranslationViewSet):
             target_language=serializer.validated_data['target_language'],
             original_file_url=original_file_url or None,
             mode=TranslationMode.LARGE,
-            status=TranslationStatus.PENDING
+            status=TranslationStatus.PENDING,
+            channel='API' if request_developer_app(request) else 'UI',
         )
         
         local_file_path = None
@@ -193,6 +231,7 @@ class TextTranslationViewSet(BaseTranslationViewSet):
         
         _tid = str(translation.id)
         _path = local_file_path
+        register_webhook(request, translation, 't2t')
         transaction.on_commit(lambda: async_ebook_translation_task.delay(_tid, _path))
         
         # Return 200 with the inserted row details
@@ -239,7 +278,8 @@ class TextTranslationViewSet(BaseTranslationViewSet):
             target_language=serializer.validated_data['target_language'],
             original_file_url=original_file_url or None,
             mode=TranslationMode.LARGE,
-            status=TranslationStatus.PENDING
+            status=TranslationStatus.PENDING,
+            channel='API' if request_developer_app(request) else 'UI',
         )
         
         local_file_path = None
@@ -427,6 +467,8 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
         """Large speech translation (STS)"""
         trial_response = check_and_increment_trial(request)
         if trial_response: return trial_response
+        webhook_error = webhook_url_error(request)
+        if webhook_error: return webhook_error
 
         serializer = SpeechLargeRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -462,6 +504,7 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
                 )
         
         _tid = str(translation.id)
+        register_webhook(request, translation, 's2s')
         transaction.on_commit(lambda: async_voice_translation_task.delay(_tid))
         
         translation.refresh_from_db()
@@ -486,6 +529,8 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
         """
         trial_response = check_and_increment_trial(request)
         if trial_response: return trial_response
+        webhook_error = webhook_url_error(request)
+        if webhook_error: return webhook_error
 
         serializer = STTRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -555,6 +600,7 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
                 session_id=translation.session_id,
                 original_file_url=translation.original_audio_url
             )
+            register_webhook(request, translation, 's2t')
             transaction.on_commit(lambda: async_stt_task.delay(**_stt_kwargs))
             
             translation.refresh_from_db()
@@ -571,13 +617,15 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
         request=TTSRequestSerializer,
         responses={201: SpeechTranslationSerializer, 202: OpenApiResponse(description="Accepted for background processing")}
     )
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], parser_classes=(JSONParser, MultiPartParser, FormParser))
     def tts(self, request):
         """
         Text to Speech Translation
         """
         trial_response = check_and_increment_trial(request)
         if trial_response: return trial_response
+        webhook_error = webhook_url_error(request)
+        if webhook_error: return webhook_error
 
         serializer = TTSRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -628,6 +676,7 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
                 mode=TranslationMode.LARGE,
                 session_id=translation.session_id
             )
+            register_webhook(request, translation, 't2s')
             transaction.on_commit(lambda: async_tts_task.delay(**_tts_kwargs))
             
             translation.refresh_from_db()
@@ -656,6 +705,11 @@ class ImageTranslationViewSet(
     patch_serializer_class = ImageTranslationTitleSerializer
     parser_classes = (MultiPartParser, FormParser)
 
+    @extend_schema(
+        request=ImageTranslationRequestSerializer,
+        responses={201: OpenApiResponse(description="Translated text read from the image"),
+                   400: OpenApiResponse(description="Validation or translation error")},
+    )
     def create(self, request, *args, **kwargs):
         """Image OCR & Translation"""
         serializer = ImageTranslationRequestSerializer(data=request.data)

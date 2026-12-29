@@ -349,6 +349,9 @@ class CloudStorageService:
                 'csv': 'text/csv',
                 'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                 'xls': 'application/vnd.ms-excel',
+                'txt': 'text/plain; charset=utf-8',
+                'md': 'text/markdown; charset=utf-8',
+                'epub': 'application/epub+zip',
             }.get(file_format.lower(), 'application/octet-stream')
             content_file.content_type = content_type
             return self._upload_file(content_file, folder_path, resource_type="raw")

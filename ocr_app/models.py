@@ -46,7 +46,7 @@ class OCRResult(BaseModel):
         ordering = ['-date_created']
     
     def __str__(self):
-        return f"OCR Result {self.id} - {self.detected_language} - {self.created_at.strftime('%Y-%m-%d %H:%M')}"
+        return f"OCR Result {self.id} - {self.detected_language} - {self.date_created.strftime('%Y-%m-%d %H:%M')}"
 
 
 class TranslationFailureLog(BaseModel):
@@ -90,7 +90,7 @@ class TranslationFailureLog(BaseModel):
         verbose_name_plural = 'Translation Failure Logs'
     
     def __str__(self):
-        return f"Translation Failure {self.id} - {self.attempted_provider} - {self.created_at.strftime('%Y-%m-%d %H:%M')}"
+        return f"Translation Failure {self.id} - {self.attempted_provider} - {self.date_created.strftime('%Y-%m-%d %H:%M')}"
     
     def mark_resolved(self, fallback_provider=None):
         """Mark this failure as resolved with optional fallback provider"""
