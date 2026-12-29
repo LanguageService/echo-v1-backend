@@ -226,7 +226,7 @@ class PricingAdminApiTests(APITestCase):
         r = self.client.get(f"{BASE}/pricing/")
         self.assertEqual(r.status_code, 200, r.content)
         body = r.json()
-        self.assertEqual(len(body["modes"]), 6)
+        self.assertEqual(len(body["modes"]), 7)  # incl. IMGT (translated image)
         img = next(m for m in body["modes"] if m["type"] == "IMG")
         self.assertEqual(img["channels"]["UI"]["usage"]["tokens"], 500)
         self.assertEqual(body["unpriced_models"], ["mystery-model"])
