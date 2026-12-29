@@ -7,6 +7,7 @@ from .providers.factory import ProviderFactory
 from .models import TextTranslation, SpeechTranslation, ImageTranslation
 from .choices import TranslationStatus, TranslationMode, SpeechServiceType
 from .cloud_storage import cloud_storage
+from billing.metering import metered
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +222,7 @@ class TranslationOrchestrator:
         
         return f"{prefix} {int(time.time())}"
 
+    @metered('TTT')
     def translate_text(self, user, text: Optional[str], target_lang: str, source_lang: str = 'auto', 
                       is_sms: bool = False, mode: str = 'SHORT', session_id: Optional[str] = None,
                       original_file_url: Optional[str] = None, title: Optional[str] = None, channel: str = 'UI') -> Dict[str, Any]:
@@ -271,7 +273,7 @@ class TranslationOrchestrator:
                     from billing.services import BillingService
                     from decimal import Decimal
                     units = Decimal(str(len(text))) / Decimal('1000000.0')
-                    billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'TTT', units)
+                    billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'TTT', units, reference=translation_record.id)
                     if billing_res['success']:
                         translation_record.billing_cost_deducted = billing_res['cost_deducted']
                         translation_record.billing_currency_used = billing_res['currency']
@@ -299,6 +301,7 @@ class TranslationOrchestrator:
             translation_record.save()
             return {'success': False, 'error': str(e)}
 
+    @metered('STS')
     def translate_speech(self, user, audio_file: Any, target_lang: str, source_lang: str = 'auto', 
                          mode: str = 'SHORT', session_id: Optional[str] = None, 
                          original_file_url: Optional[str] = None,
@@ -384,7 +387,7 @@ class TranslationOrchestrator:
                 from billing.services import BillingService
                 from decimal import Decimal
                 units = Decimal('1.0')
-                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'STS', units)
+                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'STS', units, reference=translation_record.id)
                 if billing_res['success']:
                     translation_record.billing_cost_deducted = billing_res['cost_deducted']
                     translation_record.billing_currency_used = billing_res['currency']
@@ -419,6 +422,7 @@ class TranslationOrchestrator:
             translation_record.save()
             return {'success': False, 'error': str(e)}
             
+    @metered('STT')
     def speech_to_text(self, user, audio_file: Any, source_language: str = 'auto', 
                        target_language: Optional[str] = None,
                        mode: str = 'SHORT', session_id: Optional[str] = None,
@@ -496,7 +500,7 @@ class TranslationOrchestrator:
                 from billing.services import BillingService
                 from decimal import Decimal
                 units = Decimal('1.0')
-                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'STT', units)
+                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'STT', units, reference=translation_record.id)
                 if billing_res['success']:
                     translation_record.billing_cost_deducted = billing_res['cost_deducted']
                     translation_record.billing_currency_used = billing_res['currency']
@@ -528,10 +532,12 @@ class TranslationOrchestrator:
             translation_record.save()
             return {'success': False, 'error': str(e)}
 
+    @metered('TTS')
     def text_to_speech(self, user, text: str, source_language: str = 'en', 
                        target_language: Optional[str] = None, voice: Optional[str] = None,
                        mode: str = 'SHORT', session_id: Optional[str] = None,
-                       translation_id: Optional[str] = None, title: Optional[str] = None) -> Dict[str, Any]:
+                       translation_id: Optional[str] = None, title: Optional[str] = None,
+                       channel: str = 'UI') -> Dict[str, Any]:
         """Standalone Text-to-Speech (TTS) with optional translation"""
         target_lang = target_language or source_language
         start_time = time.time()
@@ -588,6 +594,19 @@ class TranslationOrchestrator:
             
             translation_record.status = TranslationStatus.COMPLETED
             translation_record.total_processing_time = time.time() - start_time
+
+            # Text-to-speech is charged per request (or by tokens, per the TTS price setting).
+            if user and not user.is_anonymous:
+                from billing.services import BillingService
+                from decimal import Decimal
+                units = Decimal('1.0')
+                billing_res = BillingService.calculate_and_deduct_cost(
+                    user, channel, 'TTS', units, reference=translation_record.id)
+                if billing_res['success']:
+                    translation_record.billing_cost_deducted = billing_res['cost_deducted']
+                    translation_record.billing_currency_used = billing_res['currency']
+                    translation_record.units_processed = units
+                    translation_record.channel = channel
             translation_record.save()
             
             # Prefer the cloud URL when available, fall back to local FileField URL
@@ -610,6 +629,7 @@ class TranslationOrchestrator:
             translation_record.save()
             return {'success': False, 'error': str(e)}
 
+    @metered('IMG')
     def translate_image(self, user, image_file, target_lang: str, source_lang: str = 'auto',
                         title: Optional[str] = None, channel: str = 'UI') -> Dict[str, Any]:
         """Orchestrate image-based OCR translation using Gemini Vision"""
@@ -712,7 +732,7 @@ class TranslationOrchestrator:
 
             cost, currency = Decimal('0'), None
             if billable:
-                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'IMG', Decimal('1'))
+                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'IMG', Decimal('1'), reference=translation_record.id)
                 if billing_res['success']:
                     cost, currency = billing_res['cost_deducted'], billing_res['currency']
                     translation_record.billing_cost_deducted = cost
