@@ -87,17 +87,34 @@ class SpeechTranslationSerializer(serializers.ModelSerializer):
         return ret
 
 class ImageTranslationSerializer(serializers.ModelSerializer):
+    translated_image_status = serializers.SerializerMethodField(
+        help_text="none, pending, generating, done, failed or skipped (not enough balance)")
+    translated_image_error = serializers.SerializerMethodField()
+
     class Meta:
         model = ImageTranslation
         fields = [
             'id', 'title', 'mode', 'original_image', 'is_favorite', 'original_image_url', 'ocr_text', 'translated_text',
+            'translated_image_url', 'translated_image_status', 'translated_image_error',
             'status', 'original_language', 'target_language', 'error_message', 'billing_cost_deducted',
             'billing_currency_used', 'total_processing_time', 'date_created'
         ]
         read_only_fields = ['id', 'date_created', 'total_processing_time']
 
+    @staticmethod
+    def _image_info(obj):
+        return (obj.metadata or {}).get('translated_image') or {}
+
+    def get_translated_image_status(self, obj):
+        return self._image_info(obj).get('status', 'none')
+
+    def get_translated_image_error(self, obj):
+        return self._image_info(obj).get('error')
+
     def to_representation(self, instance):
         ret = super().to_representation(instance)
+        from translation.orchestrator import TranslationOrchestrator
+        ret['translated_image_url'] = TranslationOrchestrator._translated_image_url(instance)
         # The media bucket is private: hand out a short-lived signed URL for display.
         if ret.get('original_image_url'):
             from translation.cloud_storage import CloudStorageService
@@ -215,6 +232,10 @@ class ImageTranslationRequestSerializer(serializers.Serializer):
         help_text="SHORT waits and returns the translation. LARGE returns at once with a "
                   "translation_id; poll GET /translations/image/{id}/ or use webhook_url. "
                   "Default: SHORT for API keys, LARGE in the Echo app.")
+    generate_image = serializers.BooleanField(
+        required=False, allow_null=True, default=None,
+        help_text="Also return the picture redrawn with the translated text (billed separately per "
+                  "image). Default: on in the Echo app, off for API keys.")
     webhook_url = serializers.URLField(required=False, allow_blank=True,
                                        help_text="LARGE mode, API keys only: notified when the image is done.")
 

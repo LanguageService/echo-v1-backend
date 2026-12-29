@@ -99,6 +99,17 @@ def _event_type(kind: str, ok: bool) -> str:
     return f"{family}.translation.{'completed' if ok else 'failed'}"
 
 
+def _image_fields(translation) -> dict:
+    from translation.orchestrator import TranslationOrchestrator
+
+    info = (translation.metadata or {}).get("translated_image") or {}
+    return {
+        "source_text": translation.ocr_text or None,
+        "translated_image_url": TranslationOrchestrator._translated_image_url(translation),
+        "translated_image_status": info.get("status", "none"),
+    }
+
+
 def build_payload(job, translation, ok: bool) -> dict:
     cost = getattr(translation, "billing_cost_deducted", None)
     data = {
@@ -110,7 +121,7 @@ def build_payload(job, translation, ok: bool) -> dict:
         "translated_file_url": getattr(translation, "translated_file_url", None)
         or getattr(translation, "translated_audio_url", None),
         "translated_text": getattr(translation, "translated_text", None) or None,
-        **({"source_text": translation.ocr_text or None} if job.kind == "img" else {}),
+        **(_image_fields(translation) if job.kind == "img" else {}),
         "cost_incurred": float(cost) if cost is not None else None,
     }
     if not ok:

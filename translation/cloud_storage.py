@@ -420,7 +420,25 @@ class CloudStorageService:
             logger.error(f"Failed to upload file to {self.config.provider}: {e}")
             return None
     
-    def _upload_bytes(self, file_content: bytes, folder_path: str, content_type: str = 'audio/wav') -> Optional[str]:
+    def upload_image_output_file(self, file_content: bytes, user_id: str, file_format: str = 'png') -> Optional[str]:
+        """
+        Upload a generated (translated) image.
+        Path: translation/{user_hex}/image/translated_{user_id}_{timestamp}_{uuid}.{ext}
+        """
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f"translated_{user_id}_{timestamp}_{uuid.uuid4().hex[:8]}.{file_format}"
+
+        if not self.is_available():
+            logger.warning("Cloud storage not available - falling back to local storage")
+            return self._local_store(filename, file_content, 'image/output')
+
+        user_hex = self._get_user_hex(user_id)
+        folder_path = f"translation/{user_hex}/image/{filename}"
+        content_type = 'image/jpeg' if file_format in ('jpg', 'jpeg') else f'image/{file_format}'
+        return self._upload_bytes(file_content, folder_path, content_type=content_type, resource_type='image')
+
+    def _upload_bytes(self, file_content: bytes, folder_path: str, content_type: str = 'audio/wav',
+                      resource_type: str = 'video') -> Optional[str]:
         """Upload bytes content to cloud storage"""
         try:
             bucket_name = self.get_bucket_name()
@@ -450,14 +468,12 @@ class CloudStorageService:
                 logger.info(f"Uploading {len(file_content)} bytes to Cloudinary as {folder_path}")
 
                 # Cloudinary may add extension to URL, so strip it from public_id to avoid double extension
-                public_id = folder_path
-                if public_id.lower().endswith('.wav'):
-                    public_id = public_id[:-4]
-                
+                public_id = os.path.splitext(folder_path)[0]
+
                 response = cloudinary.uploader.upload(
-                    file_obj, 
+                    file_obj,
                     public_id=public_id,
-                    resource_type="video" # Audio is treated as video in Cloudinary
+                    resource_type=resource_type  # audio is treated as video in Cloudinary
                 )
                 return response.get('secure_url')
                 

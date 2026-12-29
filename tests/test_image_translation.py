@@ -49,7 +49,7 @@ class ImageTranslationAPITests(APITestCase):
         return Wallet.fetch_for_user(self.user).balance
 
     def post(self, **extra):
-        data = {"image": jpeg(), "target_language": "yo", "mode": "SHORT", **extra}
+        data = {"image": jpeg(), "target_language": "yo", "mode": "SHORT", "generate_image": "false", **extra}
         return self.client.post(URL, data, format="multipart")
 
     @patch("google.genai.Client")
@@ -163,7 +163,8 @@ class BackgroundImageTranslationTests(APITestCase):
 
     def start(self, **extra):
         with self.captureOnCommitCallbacks(execute=True):
-            return self.client.post(URL, {"image": jpeg(), "target_language": "yo", **extra}, format="multipart")
+            data = {"image": jpeg(), "target_language": "yo", "generate_image": "false", **extra}
+            return self.client.post(URL, data, format="multipart")
 
     @patch("google.genai.Client")
     def test_app_default_runs_in_background_and_record_completes(self, client, delay):
@@ -232,6 +233,100 @@ class BackgroundImageTranslationTests(APITestCase):
         self.assertEqual(payload["event_type"], "image.translation.completed")
         self.assertEqual(payload["data"]["source_text"], "Welcome to the market")
         self.assertEqual(payload["data"]["translated_text"], "Ẹ kú àbọ̀ sí ọjà")
+
+
+def rendered_image(data=b"\x89PNG-translated"):
+    part = SimpleNamespace(inline_data=SimpleNamespace(data=data, mime_type="image/png"), thought=False)
+    return SimpleNamespace(text=None, usage_metadata=None,
+                           candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part]))])
+
+
+@patch("translation.orchestrator.cloud_storage.private_download_url", side_effect=lambda url: url + "?signed")
+@patch("translation.orchestrator.cloud_storage.upload_image_output_file", return_value="https://bucket/out.png")
+@patch("translation.views.structured.async_image_translation_task.delay", side_effect=run_task_now)
+class TranslatedImageTests(APITestCase):
+    """The picture is redrawn with the translation and billed as its own mode (IMGT)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="render@example.com", password="x-12345678")
+        self.user.is_active = True
+        self.user.save()
+        self.client.force_authenticate(self.user)
+        self.set_balance("5")
+
+    def set_balance(self, amount):
+        wallet = Wallet.fetch_for_user(self.user)
+        wallet.balance = Decimal(amount)
+        wallet.save()
+
+    def start(self, **extra):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(URL, {"image": jpeg(), "target_language": "yo", **extra}, format="multipart")
+
+    @patch("google.genai.Client")
+    def test_app_redraws_the_image_and_charges_both_modes(self, client, delay, upload, sign):
+        gen = client.return_value.models.generate_content
+        gen.side_effect = [gemini_reply(GOOD), rendered_image()]
+        tid = self.start().json()["translation_id"]
+        rec = self.client.get(f"{URL}{tid}/").json()
+        self.assertEqual(rec["status"], "COMPLETED")
+        self.assertEqual(rec["translated_image_status"], "done")
+        self.assertEqual(rec["translated_image_url"], "https://bucket/out.png?signed")
+        self.assertEqual(upload.call_args.args[0], b"\x89PNG-translated")
+        # 0.01 for reading + translating, 0.30 for the redrawn picture
+        self.assertEqual(Decimal(rec["billing_cost_deducted"]), Decimal("0.31"))
+        self.assertEqual(Wallet.fetch_for_user(self.user).balance, Decimal("4.69"))
+
+        render_call = gen.call_args_list[1].kwargs
+        self.assertEqual(render_call["model"], "gemini-3-pro-image")
+        self.assertIn("Ẹ kú àbọ̀ sí ọjà", render_call["contents"][1])
+        self.assertIn("Welcome to the market", render_call["contents"][1])
+        from billing.models import UsageRecord
+        self.assertEqual(set(UsageRecord.objects.filter(reference=tid).values_list("translation_type", flat=True)),
+                         {"IMG", "IMGT"})
+
+    @patch("translation.orchestrator.time.sleep")
+    @patch("google.genai.Client")
+    def test_failed_drawing_keeps_the_text_and_is_not_charged(self, client, _sleep, delay, upload, sign):
+        client.return_value.models.generate_content.side_effect = [
+            gemini_reply(GOOD), RuntimeError("overloaded"), gemini_reply(GOOD), rendered_image(b"")]
+        tid = self.start().json()["translation_id"]
+        rec = self.client.get(f"{URL}{tid}/").json()
+        self.assertEqual((rec["status"], rec["translated_text"]), ("COMPLETED", "Ẹ kú àbọ̀ sí ọjà"))
+        self.assertEqual(rec["translated_image_status"], "failed")
+        self.assertIn("could not be created", rec["translated_image_error"])
+        self.assertIsNone(rec["translated_image_url"])
+        self.assertEqual(Wallet.fetch_for_user(self.user).balance, Decimal("4.99"))  # text only
+        upload.assert_not_called()
+
+    @patch("google.genai.Client")
+    def test_not_enough_for_the_picture_still_returns_the_text(self, client, delay, upload, sign):
+        self.set_balance("0.2")
+        client.return_value.models.generate_content.return_value = gemini_reply(GOOD)
+        tid = self.start().json()["translation_id"]
+        rec = self.client.get(f"{URL}{tid}/").json()
+        self.assertEqual((rec["status"], rec["translated_image_status"]), ("COMPLETED", "skipped"))
+        self.assertIn("Not enough balance", rec["translated_image_error"])
+        self.assertEqual(client.return_value.models.generate_content.call_count, 1)
+        self.assertEqual(Wallet.fetch_for_user(self.user).balance, Decimal("0.19"))
+
+    @patch("google.genai.Client")
+    def test_api_keys_do_not_redraw_unless_asked(self, client, delay, upload, sign):
+        client.return_value.models.generate_content.return_value = gemini_reply(GOOD)
+        app = DeveloperApp.objects.create(user=self.user, name="shop")
+        self.client.force_authenticate(None)
+        self.client.credentials(HTTP_X_CLIENT_ID=app.client_id, HTTP_X_CLIENT_SECRET=app.client_secret)
+        r = self.client.post(URL, {"image": jpeg(), "target_language": "yo"}, format="multipart")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertIsNone(r.json()["translated_image"])
+        self.assertEqual(client.return_value.models.generate_content.call_count, 1)
+
+        client.return_value.models.generate_content.side_effect = [gemini_reply(GOOD), rendered_image()]
+        r = self.client.post(URL, {"image": jpeg(), "target_language": "yo", "generate_image": "true"},
+                             format="multipart")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["translated_image_url"], "https://bucket/out.png?signed")
+        self.assertEqual(Decimal(r.json()["cost"]), Decimal("0.315"))  # API: $0.015 + $0.30
 
 
 class ImageHelpersTests(APITestCase):

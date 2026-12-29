@@ -24,6 +24,7 @@ class PricingConfig(models.Model):
         TEXT_TO_SPEECH = 'TTS', 'Text to Speech'
         DOCUMENT = 'DOC', 'Document Translation'
         IMAGE = 'IMG', 'Image Translation'
+        IMAGE_RENDER = 'IMGT', 'Translated Image'
 
     class BillingMethod(models.TextChoices):
         UNIT = 'UNIT', 'Fixed price per unit'
