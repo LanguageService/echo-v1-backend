@@ -37,6 +37,29 @@ def get_client_ip(request):
 logger = logging.getLogger(__name__)
 
 
+
+def stash_document_upload(translation, uploaded_file):
+    """Copy an uploaded document to cloud storage and record its URL.
+
+    The web and Celery containers do not necessarily share a filesystem, so the
+    worker falls back to downloading ``original_file_url`` when the local copy is
+    missing. Best effort: without cloud storage the local path is still used.
+    """
+    from ..cloud_storage import cloud_storage
+    if translation.original_file_url or not cloud_storage.is_available():
+        return
+    try:
+        url = cloud_storage.upload_document_input_file(
+            file=uploaded_file,
+            language=translation.original_language or 'en',
+            user_id=str(translation.user_id or 'anonymous'),
+        )
+        if url:
+            translation.original_file_url = url
+            translation.save(update_fields=['original_file_url'])
+    except Exception as e:  # noqa: BLE001 - never block job submission on this
+        logger.warning(f"Could not copy document upload to cloud storage: {e}")
+
 def webhook_url_error(request):
     """400 response if the request carries an unsafe webhook_url, else None."""
     from api_keys.webhooks import WebhookURLError, validate_webhook_url
@@ -228,6 +251,7 @@ class TextTranslationViewSet(BaseTranslationViewSet):
             with open(local_file_path, 'wb+') as f:
                 for chunk in uploaded_file.chunks():
                     f.write(chunk)
+            stash_document_upload(translation, uploaded_file)
         
         _tid = str(translation.id)
         _path = local_file_path

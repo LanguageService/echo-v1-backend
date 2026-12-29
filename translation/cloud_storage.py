@@ -5,6 +5,7 @@ Handles file uploads to various cloud storage providers (S3, Google Cloud Storag
 with configurable settings and proper folder structure.
 """
 
+import io
 import os
 import uuid
 import logging
@@ -357,7 +358,25 @@ class CloudStorageService:
             return self._upload_file(content_file, folder_path, resource_type="raw")
     
     def _upload_file(self, file: UploadedFile, folder_path: str, resource_type: str = "auto") -> Optional[str]:
-        """Upload a Django UploadedFile to cloud storage"""
+        """Upload a Django UploadedFile to cloud storage.
+
+        The SDK gets an in-memory copy, never the caller's file: boto3's upload_fileobj
+        closes the file object it is given, and every caller still needs to read the
+        upload afterwards (ASR, OCR, document processing). The original is rewound.
+        """
+        original = file
+        try:
+            if hasattr(original, 'seek'):
+                original.seek(0)
+            data = original.read() if hasattr(original, 'read') else bytes(original)
+            if hasattr(original, 'seek'):
+                original.seek(0)
+            file = io.BytesIO(data)
+            file.name = getattr(original, 'name', None) or 'upload'
+            file.content_type = getattr(original, 'content_type', None)
+        except Exception as e:
+            logger.error(f"Could not read file for upload: {e}")
+            return None
         try:
             bucket_name = self.get_bucket_name()
             if self.config.provider == 's3':

@@ -1092,8 +1092,9 @@ class DocumentTranslationService(GeminiService):
 
             file_ext = file_name.rsplit('.', 1)[-1].lower() if '.' in file_name else 'pdf'
 
-            # 3. Upload original file (local or cloud depending on ENV_MODE)
-            if local_file_path and os.path.exists(local_file_path):
+            # 3. Upload original file (local or cloud depending on ENV_MODE),
+            #    unless the API view already stored it in cloud storage.
+            if local_file_path and os.path.exists(local_file_path) and not translation_record.original_file_url:
                 logger.info(f"Uploading original file {local_file_path} ...")
                 try:
                     with open(local_file_path, 'rb') as f:

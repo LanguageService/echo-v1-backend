@@ -29,7 +29,7 @@ class TextTranslationSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'title', 'mode', 'is_sms', 'is_favorite', 'original_language', 'target_language',
             'status', 'original_text', 'translated_text', 'original_file_url', 
-            'translated_file_url', 'total_processing_time', 'date_created'
+            'translated_file_url', 'error_message', 'total_processing_time', 'date_created'
         ]
         read_only_fields = ['id', 'date_created', 'total_processing_time']
 
@@ -56,7 +56,7 @@ class SpeechTranslationSerializer(serializers.ModelSerializer):
             'id', 'title', 'mode', 'speech_service', 'is_favorite', 'audio_format', 'duration',
             'original_audio_url', 'translated_audio_url', 'original_text', 
             'translated_text', 'status', 'original_language', 'target_language',
-            'confidence_score', 'total_processing_time', 'date_created'
+            'confidence_score', 'error_message', 'total_processing_time', 'date_created'
         ]
         read_only_fields = ['id', 'date_created', 'total_processing_time']
 
