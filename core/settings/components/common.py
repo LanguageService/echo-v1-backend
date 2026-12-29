@@ -334,7 +334,15 @@ CORS_ALLOWED_ORIGINS = [
 # Django Spectacular settings
 SPECTACULAR_SETTINGS = {
     'TITLE': 'ECHO AI API',
-    'DESCRIPTION': 'Comprehensive backend API system supporting image OCR translation and voice translation with African language specialization',
+    'DESCRIPTION': (
+        'Text, document, e-book, speech and image translation with a focus on African languages.\n\n'
+        '**Developer API keys:** click *Authorize* and enter your key\'s `X-Client-Id` and '
+        '`X-Client-Secret` (both are required). Create keys in the dashboard under API Keys.\n\n'
+        '**Background jobs** (`text/document/`, `speech/document/`, and `stt`/`tts` with `mode=LARGE`) '
+        'return a `translation_id` immediately. Pass `webhook_url`, or register a webhook, to be told '
+        'when the job finishes. Webhooks are signed: `X-Echo-Signature` is the hex HMAC-SHA256 of the '
+        'raw body keyed with your client secret.'
+    ),
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'SCHEMA_PATH_PREFIX': '/api/',

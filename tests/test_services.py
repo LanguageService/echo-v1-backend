@@ -39,7 +39,7 @@ class EmailServiceTestCase(TestCase):
         EmailService.send_welcome_email(self.user)
         mock_send_mail.assert_called_once()
         args, kwargs = mock_send_mail.call_args
-        self.assertIn('Welcome to ECHO', kwargs['message'])
+        self.assertIn('Welcome to LET US ECHO', kwargs['message'])
 
     @patch('users.services.send_mail')
     def test_send_password_changed_email(self, mock_send_mail):
@@ -84,50 +84,56 @@ class SecurityServiceTestCase(TestCase):
         self.assertIsNotNone(self.user.last_login)
         self.assertIsNone(self.user.account_locked_until)
 
-    @patch('users.services.timezone')
-    def test_check_account_security(self, mock_timezone):
-        from rest_framework.exceptions import PermissionDenied
-        
-        # Test locked account
+    def test_check_account_security(self):
         now = timezone.now()
-        mock_timezone.now.return_value = now
-        
+        self.user.is_verified = True
         self.user.account_locked_until = now + timedelta(minutes=10)
         self.user.save()
-        
-        with self.assertRaises(PermissionDenied):
-            SecurityService.check_account_security(self.user, '127.0.0.1', 'Mozilla')
-            
-        # Test unlocked account
+        ok, message = SecurityService.check_account_security(self.user, '127.0.0.1')
+        self.assertFalse(ok)
+        self.assertIn('Account locked', message)
+
         self.user.account_locked_until = now - timedelta(minutes=10)
         self.user.save()
-        SecurityService.check_account_security(self.user, '127.0.0.1', 'Mozilla')
+        self.assertEqual(SecurityService.check_account_security(self.user),
+                         (True, 'Account security check passed'))
+
+    def test_check_account_security_requires_verified_email(self):
+        self.user.is_verified = False
+        self.user.save()
+        ok, message = SecurityService.check_account_security(self.user)
+        self.assertFalse(ok)
+        self.assertIn('verify your email', message)
+
 
 class UserStatsServiceTestCase(TestCase):
     def setUp(self):
-        self.user = User.objects.create_user(
-            email='stats@example.com',
-            password='testpass123',
-            user_type='CUSTOMER'
-        )
-        self.admin = User.objects.create_user(
-            email='admin_stats@example.com',
-            password='testpass123',
-            user_type='ADMIN'
-        )
+        self.user = User.objects.create_user(email='stats@example.com', password='testpass123')
+        self.user.user_type = 'customer'
+        self.user.save()
 
     @patch('users.services.UserStatsService._get_user_specific_stats')
-    def test_get_dashboard_stats_customer(self, mock_get_user_stats):
+    def test_user_statistics(self, mock_get_user_stats):
         mock_get_user_stats.return_value = {'documents': 5}
-        stats = UserStatsService.get_dashboard_stats(self.user)
-        self.assertEqual(stats, {'documents': 5})
-        mock_get_user_stats.assert_called_once_with(self.user)
+        self.assertEqual(UserStatsService.get_user_statistics(user=self.user), {'documents': 5})
+        self.assertEqual(mock_get_user_stats.call_args.args[0], self.user)
 
     @patch('users.services.UserStatsService._get_admin_statistics')
-    def test_get_dashboard_stats_admin(self, mock_get_admin_stats):
+    def test_system_statistics(self, mock_get_admin_stats):
         mock_get_admin_stats.return_value = {'total_users': 10}
-        stats = UserStatsService.get_dashboard_stats(self.admin)
-        self.assertEqual(stats, {'total_users': 10})
-        mock_get_admin_stats.assert_called_once_with(self.admin)
+        self.assertEqual(UserStatsService.get_user_statistics(), {'total_users': 10})
 
-
+    def test_real_statistics_count_speech_translations(self):
+        """Runs the real queries (they used a removed Translation model before)."""
+        from translation.choices import TranslationStatus
+        from translation.models import SpeechTranslation
+        SpeechTranslation.objects.create(user=self.user, original_language='en', target_language='yo',
+                                         status=TranslationStatus.COMPLETED, total_processing_time=4.0)
+        SpeechTranslation.objects.create(user=self.user, original_language='en', target_language='yo',
+                                         status=TranslationStatus.FAILED)
+        stats = UserStatsService.get_user_statistics(user=self.user)
+        self.assertIn('user_info', stats)
+        flat = repr(stats)
+        self.assertIn('4.0', flat)  # average voice processing time
+        system = UserStatsService.get_user_statistics()
+        self.assertIn('system_overview', system)

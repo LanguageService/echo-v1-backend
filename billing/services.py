@@ -17,6 +17,22 @@ def is_billing_exempt(user) -> bool:
 
 class BillingService:
     @staticmethod
+    def quote(user, channel, translation_type, units):
+        """Price of `units` without charging. None when no price is configured.
+
+        Returns {'cost': Decimal, 'currency': str, 'affordable': bool}.
+        """
+        if is_billing_exempt(user):
+            return {'cost': Decimal('0'), 'currency': 'FREE', 'affordable': True}
+        config = PricingConfig.objects.filter(channel=channel, translation_type=translation_type).first()
+        if config is None:
+            return None
+        cost = config.cost_per_unit * Decimal(str(units))
+        currency = "USD" if channel == "API" else "CREDITS"
+        return {'cost': cost, 'currency': currency,
+                'affordable': Wallet.fetch_for_user(user).balance >= cost}
+
+    @staticmethod
     @transaction.atomic
     def calculate_and_deduct_cost(user, channel, translation_type, units) -> dict:
         """

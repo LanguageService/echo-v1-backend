@@ -14,6 +14,8 @@ import base64
 import asyncio
 import struct
 import json
+from decimal import Decimal
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, Any, Optional, BinaryIO, List
@@ -27,7 +29,7 @@ from .models import TextTranslation, SpeechTranslation, ImageTranslation, UserSe
 import uuid
 from .choices import FeatureType, TranslationStatus, TranslationMode
 from .cloud_storage import cloud_storage
-from .document_processors import DocxProcessor, PdfProcessor, CsvProcessor, ExcelProcessor
+from .document_processors import DocxProcessor, PdfProcessor, CsvProcessor, ExcelProcessor, TxtProcessor, EpubProcessor
 from decouple import config
 import requests
 import tempfile
@@ -800,6 +802,8 @@ class DocumentTranslationService(GeminiService):
         self.docx_processor = DocxProcessor()
         self.pdf_processor = PdfProcessor()
         self.csv_processor = CsvProcessor()
+        self.txt_processor = TxtProcessor()
+        self.epub_processor = EpubProcessor()
         self.excel_processor = ExcelProcessor()
         self.translation_service = TranslationService()
 
@@ -1102,6 +1106,9 @@ class DocumentTranslationService(GeminiService):
                             'csv': 'text/csv',
                             'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                             'xls': 'application/vnd.ms-excel',
+                            'txt': 'text/plain',
+                            'md': 'text/markdown',
+                            'epub': 'application/epub+zip',
                         }.get(file_ext, 'application/octet-stream')
                         original_url = cloud_storage.upload_document_input_file(
                             file=content_file,
@@ -1146,11 +1153,24 @@ class DocumentTranslationService(GeminiService):
                     blocks = self.csv_processor.extract_text(local_file_path)
                 elif file_ext in ('xlsx', 'xls'):
                     blocks = self.excel_processor.extract_text(local_file_path)
+                elif file_ext in ('txt', 'md'):
+                    blocks = self.txt_processor.extract_text(local_file_path)
+                elif file_ext == 'epub':
+                    blocks = self.epub_processor.extract_text(local_file_path)
                 else:
                     blocks = self.docx_processor.extract_text(local_file_path)
 
                 if not blocks:
                     raise Exception("No text found in document")
+
+                # Billing: price by source characters (markup excluded), checked before any
+                # translation work so an unaffordable job costs us nothing.
+                billing_quote = self._document_quote(translation_record, blocks)
+                if billing_quote and not billing_quote['affordable']:
+                    raise Exception(
+                        f"Insufficient wallet balance: this document costs "
+                        f"{billing_quote['cost'].quantize(Decimal('0.0001'))} {billing_quote['currency']}. "
+                        f"Please top up and try again.")
 
                 # 6. Detect language if needed
                 if source_language == 'auto' or not source_language:
@@ -1170,6 +1190,11 @@ class DocumentTranslationService(GeminiService):
                     self.csv_processor.replace_text(local_file_path, translated_blocks, output_path)
                 elif file_ext in ('xlsx', 'xls'):
                     self.excel_processor.replace_text(local_file_path, translated_blocks, output_path)
+                elif file_ext in ('txt', 'md'):
+                    self.txt_processor.replace_text(local_file_path, translated_blocks, output_path)
+                elif file_ext == 'epub':
+                    self.epub_processor.replace_text(local_file_path, translated_blocks, output_path,
+                                                     target_language=target_language)
                 else:
                     self.docx_processor.replace_text(local_file_path, translated_blocks, output_path)
 
@@ -1198,9 +1223,11 @@ class DocumentTranslationService(GeminiService):
                 translation_record.total_processing_time = processing_time
                 translation_record.status = TranslationStatus.COMPLETED
                 translation_record.original_language = detected_source_lang
+                self._charge_document(translation_record, billing_quote)
                 translation_record.save(update_fields=[
                     'translated_file_url', 'total_processing_time',
-                    'status', 'original_language'
+                    'status', 'original_language', 'channel', 'units_processed',
+                    'billing_cost_deducted', 'billing_currency_used',
                 ])
                 logger.info(f"Record {translation_id} marked COMPLETED. translated_file_url={translated_url}")
 
@@ -1247,6 +1274,37 @@ class DocumentTranslationService(GeminiService):
                     logger.warning(f"Failed to clean up local file {local_file_path}: {e}")
 
 
+    DOC_CHARS_PER_UNIT = 1000  # documents are priced per 1,000 source characters
+
+    def _document_quote(self, translation_record, blocks):
+        """Units and price for a document, or None for anonymous users / no price configured."""
+        user = translation_record.user
+        if not user:
+            return None
+        from billing.services import BillingService
+        chars = sum(len(re.sub(r"<[^>]+>", "", b.get('text', ''))) for b in blocks)
+        units = (Decimal(chars) / Decimal(self.DOC_CHARS_PER_UNIT)).quantize(Decimal('0.01'))
+        units = max(units, Decimal('0.01'))
+        quote = BillingService.quote(user, translation_record.channel or 'UI', 'DOC', units)
+        if quote is None:
+            logger.warning(f"No DOC price for channel {translation_record.channel}; document not charged")
+            return None
+        return {**quote, 'units': units}
+
+    def _charge_document(self, translation_record, quote) -> None:
+        """Deduct the quoted price after a successful translation and record it."""
+        if not quote:
+            return
+        from billing.services import BillingService
+        res = BillingService.calculate_and_deduct_cost(
+            translation_record.user, translation_record.channel or 'UI', 'DOC', quote['units'])
+        translation_record.units_processed = quote['units']
+        if res.get('success'):
+            translation_record.billing_cost_deducted = res['cost_deducted']
+            translation_record.billing_currency_used = res['currency']
+        else:
+            logger.error(f"Charging document {translation_record.pk} failed: {res.get('error')}")
+
     def _translate_blocks(self, blocks: List[Dict[str, Any]], target_lang: str, source_lang: str = 'auto') -> List[Dict[str, Any]]:
         """
         Optimised parallel translation.
@@ -1274,6 +1332,37 @@ class DocumentTranslationService(GeminiService):
         source_name = self.translation_service._get_language_name(source_lang)
         target_name = self.translation_service._get_language_name(target_lang)
 
+        tag_re = re.compile(r"</?([a-zA-Z][\w:-]*)")
+
+        def tag_counts(text: str) -> dict:
+            counts: dict = {}
+            for t in tag_re.findall(text or ""):
+                counts[t.lower()] = counts.get(t.lower(), 0) + 1
+            return counts
+
+        def repair_markup(batch_key: str, batch_blocks: List[Dict]) -> None:
+            """Re-translate, one by one, blocks whose markup tags were dropped or changed."""
+            for block in batch_blocks:
+                want = tag_counts(block['text'])
+                if not want or tag_counts(block.get('translated_text', '')) == want:
+                    continue
+                single = (
+                    f"Translate this text from {source_name} to {target_name}. It contains markup "
+                    f"tags; the answer MUST contain exactly the same tags, with the same attributes, "
+                    f"around the corresponding translated words. Use the full standard orthography "
+                    f"of {target_name}. Return ONLY a JSON array with one string.\n\n"
+                    f"{json.dumps([block['text']], ensure_ascii=False)}"
+                )
+                try:
+                    r = client.models.generate_content(
+                        model=self.translation_service.get_model(use_pro=False), contents=single,
+                        config=types.GenerateContentConfig(response_mime_type="application/json"))
+                    fixed = json.loads(r.text.strip(), strict=False)
+                    if isinstance(fixed, list) and len(fixed) == 1 and tag_counts(fixed[0]) == want:
+                        block['translated_text'] = fixed[0]
+                except Exception as e:
+                    logger.warning(f"[batch {batch_key}] markup repair failed: {e}")
+
         def translate_batch(batch_key: str, batch_blocks: List[Dict]) -> tuple:
             """Translate one batch of blocks with retry + exponential back-off."""
             texts = [b['text'] for b in batch_blocks]
@@ -1281,9 +1370,14 @@ class DocumentTranslationService(GeminiService):
                 f"You are a professional translator. Translate the following list of text blocks "
                 f"from {source_name} to {target_name}. These blocks are from the same section of "
                 f"a document — maintain consistent terminology and natural flow.\n\n"
-                f"Return ONLY a JSON array of strings, one per input block, in the same order. "
-                f"No extra text or markdown.\n\n"
-                f"Example: [\"Translated 1\", \"Translated 2\"]\n\n"
+                f"Write {target_name} in its full standard orthography, with every tone mark and "
+                f"diacritic, consistently in every block.\n"
+                f"Some blocks contain markup such as <r id=\"0\">...</r>, <em>, <a href=...> or "
+                f"<img .../>. Keep every tag and attribute exactly as given (same ids, same order "
+                f"where the grammar allows) and translate only the human-readable text. Escape "
+                f"& and < in text as &amp; and &lt;.\n"
+                f"Leave numbers, page numbers, URLs and code unchanged.\n\n"
+                f"Return ONLY a JSON array of strings, one per input block, in the same order.\n\n"
                 f"Blocks:\n{json.dumps(texts, ensure_ascii=False)}"
             )
 
@@ -1294,7 +1388,9 @@ class DocumentTranslationService(GeminiService):
                     model_name = self.translation_service.get_model(use_pro=False)
                     response = client.models.generate_content(
                         model=model_name,
-                        contents=prompt
+                        contents=prompt,
+                        # Strict JSON output: fewer parse failures, retries and block-by-block fallbacks.
+                        config=types.GenerateContentConfig(response_mime_type="application/json"),
                     )
                     result_text = response.text.strip()
                     # Strip markdown code fences if present
@@ -1303,10 +1399,11 @@ class DocumentTranslationService(GeminiService):
                     elif "```" in result_text:
                         result_text = result_text.split("```")[1].split("```")[0].strip()
 
-                    translated_texts = json.loads(result_text)
+                    translated_texts = json.loads(result_text, strict=False)  # tolerate raw control chars
                     if isinstance(translated_texts, list) and len(translated_texts) == len(batch_blocks):
                         for idx, block in enumerate(batch_blocks):
                             block['translated_text'] = translated_texts[idx]
+                        repair_markup(batch_key, batch_blocks)
                         return batch_key, True, batch_blocks
                     else:
                         raise ValueError(
