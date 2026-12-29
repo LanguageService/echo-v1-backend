@@ -75,7 +75,8 @@ def request_developer_app(request):
 def register_job(request, translation, kind: str) -> None:
     """Remember that this API job should notify the developer when it finishes.
 
-    ``kind`` is 't2t' (document), 's2s' (speech), 's2t' (speech to text) or 't2s' (text to speech).
+    ``kind`` is 't2t' (document), 's2s' (speech), 's2t' (speech to text), 't2s' (text to speech)
+    or 'img' (image).
     Raises WebhookURLError for an unsafe ``webhook_url`` so the view can answer 400.
     """
     from .models import WebhookJob
@@ -94,7 +95,7 @@ def register_job(request, translation, kind: str) -> None:
 
 
 def _event_type(kind: str, ok: bool) -> str:
-    family = "document" if kind == "t2t" else "audio"
+    family = {"t2t": "document", "img": "image"}.get(kind, "audio")
     return f"{family}.translation.{'completed' if ok else 'failed'}"
 
 
@@ -109,6 +110,7 @@ def build_payload(job, translation, ok: bool) -> dict:
         "translated_file_url": getattr(translation, "translated_file_url", None)
         or getattr(translation, "translated_audio_url", None),
         "translated_text": getattr(translation, "translated_text", None) or None,
+        **({"source_text": translation.ocr_text or None} if job.kind == "img" else {}),
         "cost_incurred": float(cost) if cost is not None else None,
     }
     if not ok:

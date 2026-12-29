@@ -1,4 +1,5 @@
 import logging
+import os
 import time
 from django.db import transaction
 from api_keys.webhooks import request_developer_app
@@ -19,7 +20,8 @@ from ..serializers import (
 )
 from ..orchestrator import TranslationOrchestrator
 from ..choices import TranslationMode, TranslationStatus, SpeechServiceType
-from ..tasks import async_ebook_translation_task, async_voice_translation_task, async_stt_task, async_tts_task
+from ..tasks import (async_ebook_translation_task, async_voice_translation_task, async_stt_task, async_tts_task,
+                     async_image_translation_task)
 from ..models import AnonymousTrial
 
 def get_client_ip(request):
@@ -731,22 +733,68 @@ class ImageTranslationViewSet(mixins.CreateModelMixin, BaseTranslationViewSet):
 
     @extend_schema(
         request=ImageTranslationRequestSerializer,
-        responses={201: OpenApiResponse(description="Translated text read from the image"),
+        responses={201: OpenApiResponse(description="SHORT: translated text read from the image"),
+                   202: OpenApiResponse(description="LARGE: started in the background; poll the translation_id"),
                    400: OpenApiResponse(description="Validation or translation error")},
     )
     def create(self, request, *args, **kwargs):
-        """Image OCR & Translation"""
+        """Image OCR & Translation. LARGE mode runs in the background and returns 202 at once."""
         serializer = ImageTranslationRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
+        data = serializer.validated_data
+        is_api = request_developer_app(request) is not None
+        channel = 'API' if is_api else 'UI'
+        mode = data.get('mode') or (TranslationMode.SHORT if is_api else TranslationMode.LARGE)
+
         orchestrator = TranslationOrchestrator()
-        result = orchestrator.translate_image(
-            user=request.user,
-            image_file=serializer.validated_data['image'],
-            target_lang=serializer.validated_data['target_language'],
-            source_lang=serializer.validated_data.get('source_language', 'auto'),
-            title=serializer.validated_data.get('title') or None,
-            channel='API' if request_developer_app(request) else 'UI',
+        if mode != TranslationMode.LARGE:
+            result = orchestrator.translate_image(
+                user=request.user,
+                image_file=data['image'],
+                target_lang=data['target_language'],
+                source_lang=data.get('source_language', 'auto'),
+                title=data.get('title') or None,
+                channel=channel,
+            )
+            return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
+
+        if is_api and (data.get('webhook_url') or '').strip():
+            from api_keys.webhooks import WebhookURLError, validate_webhook_url
+            try:
+                validate_webhook_url(data['webhook_url'].strip())
+            except WebhookURLError as e:
+                return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        record, image_data, error = orchestrator.start_image_translation(
+            request.user, data['image'],
+            target_lang=data['target_language'],
+            source_lang=data.get('source_language', 'auto'),
+            title=data.get('title') or None,
+            channel=channel,
+            mode=TranslationMode.LARGE,
         )
-        return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
+        if error:
+            return Response({'success': False, 'error': error, 'translation_id': str(record.id)},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        # Hand the bytes to the worker through the shared media volume (as documents do).
+        from django.conf import settings
+        tmp_dir = os.path.join(settings.MEDIA_ROOT, 'tmp_uploads')
+        os.makedirs(tmp_dir, exist_ok=True)
+        local_file_path = os.path.join(tmp_dir, f"img_{record.id}")
+        with open(local_file_path, 'wb') as f:
+            f.write(image_data)
+
+        register_webhook(request, record, 'img')
+        _tid, _path = str(record.id), local_file_path
+        transaction.on_commit(lambda: async_image_translation_task.delay(_tid, _path))
+
+        record.refresh_from_db()
+        return Response({
+            'success': True,
+            'message': 'image translation started',
+            'translation_id': _tid,
+            'status': record.status,
+            'translation': ImageTranslationSerializer(record, context={'request': request}).data,
+        }, status=status.HTTP_202_ACCEPTED)
 

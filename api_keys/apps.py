@@ -10,9 +10,9 @@ class ApiKeysConfig(AppConfig):
 
         from django.db.models.signals import post_save
 
-        from translation.models import SpeechTranslation, TextTranslation
+        from translation.models import ImageTranslation, SpeechTranslation, TextTranslation
 
         from .webhooks import on_translation_saved
 
-        for model in (TextTranslation, SpeechTranslation):
+        for model in (TextTranslation, SpeechTranslation, ImageTranslation):
             post_save.connect(on_translation_saved, sender=model, dispatch_uid=f"webhook-{model.__name__}")
