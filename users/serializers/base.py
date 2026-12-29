@@ -75,17 +75,29 @@ class ChangePasswordSerializer(serializers.Serializer):
     def validate(self, attrs):
         user = self.context.get("request").user
         old_password = attrs.get("old_password", "")
-        
-        if user.has_usable_password():
-            if not old_password or not user.check_password(old_password):
-                raise serializers.ValidationError({"old_password": _("Wrong password")})
 
-            if old_password == attrs["new_password"]:
-                raise serializers.ValidationError(
-                    {"new_password": _("Same as old password")}
-                )
+        # Accounts created with Google Sign-In have no password. Adding one must go through
+        # set-password, which requires a code sent to the account's email.
+        if not user.has_usable_password():
+            raise serializers.ValidationError(
+                {"old_password": _("Your account has no password yet. Use Set Password instead.")}
+            )
+
+        if not old_password or not user.check_password(old_password):
+            raise serializers.ValidationError({"old_password": _("Wrong password")})
+
+        if old_password == attrs["new_password"]:
+            raise serializers.ValidationError(
+                {"new_password": _("Same as old password")}
+            )
 
         return super().validate(attrs)
+
+
+class SetPasswordSerializer(serializers.Serializer):
+    """Add a first password to a Google-only account, confirmed by an emailed code."""
+    otp_code = serializers.RegexField(r"^\d{6}$", error_messages={"invalid": _("Enter the 6-digit code.")})
+    new_password = serializers.CharField(validators=[validate_password], write_only=True)
 
 
 class OTPVerificationSerializer(serializers.Serializer):

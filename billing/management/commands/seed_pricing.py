@@ -15,6 +15,8 @@ class Command(BaseCommand):
             {'channel': 'UI', 'translation_type': 'TTS', 'cost_per_unit': '0.01'},
             # Documents & e-books: per 1,000 source characters (same rate as TTT per million)
             {'channel': 'UI', 'translation_type': 'DOC', 'cost_per_unit': '0.001', 'unit_name': '1k_chars'},
+            # Images (read text + translate): per image
+            {'channel': 'UI', 'translation_type': 'IMG', 'cost_per_unit': '0.01', 'unit_name': 'image'},
             
             # API (Developer)
             {'channel': 'API', 'translation_type': 'STS', 'cost_per_unit': '0.08'},
@@ -22,6 +24,7 @@ class Command(BaseCommand):
             {'channel': 'API', 'translation_type': 'TTT', 'cost_per_unit': '1.50'},
             {'channel': 'API', 'translation_type': 'TTS', 'cost_per_unit': '0.015'},
             {'channel': 'API', 'translation_type': 'DOC', 'cost_per_unit': '0.0015', 'unit_name': '1k_chars'},
+            {'channel': 'API', 'translation_type': 'IMG', 'cost_per_unit': '0.015', 'unit_name': 'image'},
         ]
 
         count = 0

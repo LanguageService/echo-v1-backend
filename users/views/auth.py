@@ -195,6 +195,9 @@ class AuthViewSet(GenericViewSet):
     )
     @extend_schema(tags=["Auth"])
     def change_password(self, request, *args, **kwargs):
+        if not request.user.has_usable_password():
+            # Google-only account: adding a password requires the emailed code (set-password).
+            return error_400("Your account has no password yet. Use Set Password instead.")
         serializer = self.get_serializer(data=request.data)
         if serializer.is_valid():
             user = request.user
@@ -207,6 +210,84 @@ class AuthViewSet(GenericViewSet):
         default_errors = serializer.errors
         error_message = serializer_errors(default_errors)
         return error_400(error_message)
+
+    # ── Set a first password (Google Sign-In accounts) ─────────────────────────
+    SET_PASSWORD_MAX_ATTEMPTS = 5
+
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path="set-password/initiate",
+        serializer_class=None,
+        permission_classes=[IsAuthenticated],
+    )
+    @extend_schema(tags=["Auth"], request=None)
+    def initiate_set_password(self, request, *args, **kwargs):
+        """Email a 6-digit code to the signed-in user, to confirm adding a password."""
+        user = request.user
+        if user.has_usable_password():
+            return error_400("Your account already has a password. Use Change Password instead.")
+
+        otp = models.OneTimePassword.generate_otp(user.email, token_type=choices.TokenType.SET_PASSWORD)
+        from django.core.cache import cache
+        cache.delete(f"set-password-attempts:{user.pk}")
+        EmailDispatcher.send_set_password(user, otp_code=otp.token)
+        return Response(
+            {"success": True, "message": _("We sent a 6-digit code to %(email)s.") % {"email": user.email}},
+            status=status.HTTP_200_OK,
+        )
+
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path="set-password",
+        serializer_class=serializers.SetPasswordSerializer,
+        permission_classes=[IsAuthenticated],
+    )
+    @extend_schema(tags=["Auth"])
+    def set_password(self, request, *args, **kwargs):
+        """Set the first password of a Google-only account, using the emailed code."""
+        from datetime import timedelta
+        from django.conf import settings
+        from django.core.cache import cache
+        from django.utils import timezone
+
+        user = request.user
+        if user.has_usable_password():
+            return error_400("Your account already has a password. Use Change Password instead.")
+
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            return error_400(serializer_errors(serializer.errors))
+
+        otp = models.OneTimePassword.objects.filter(
+            email=user.email, token_type=choices.TokenType.SET_PASSWORD, used=False,
+        ).first()
+        expiry = timedelta(minutes=getattr(settings, "OTP_EXPIRY_MINUTES", 10))
+        if not otp or not otp.created or timezone.now() - otp.created > expiry:
+            return error_400("This code has expired. Request a new one.")
+
+        # A wrong guess counts against the code; after a few, the code is burnt.
+        attempts_key = f"set-password-attempts:{user.pk}"
+        if str(otp.token) != serializer.validated_data["otp_code"]:
+            attempts = cache.get(attempts_key, 0) + 1
+            cache.set(attempts_key, attempts, int(expiry.total_seconds()))
+            if attempts >= self.SET_PASSWORD_MAX_ATTEMPTS:
+                otp.used = True
+                otp.save(update_fields=["used"])
+                cache.delete(attempts_key)
+                return error_400("Too many wrong codes. Request a new one.")
+            return error_400("The code is incorrect.")
+
+        user.set_password(serializer.validated_data["new_password"])
+        user.save()
+        otp.used = True
+        otp.save(update_fields=["used"])
+        cache.delete(attempts_key)
+        return Response(
+            {"success": True, "message": _("Password set. You can now sign in with your email and password, or with Google.")},
+            status=status.HTTP_200_OK,
+        )
 
     @action(
         methods=["post"],
@@ -270,7 +351,6 @@ class AuthViewSet(GenericViewSet):
                 {
                     "code": status.HTTP_200_OK,
                     "status": "Email Sent Successful",
-                    "token": otp_obj.token,
                 },
                 status=status.HTTP_200_OK,
             )
@@ -361,13 +441,19 @@ class AuthViewSet(GenericViewSet):
         if serializer.is_valid():
             token = serializer.validated_data["id_token"]
             try:
-                # To securely verify the audience, you would pass the client ID here.
-                # For example: id_token.verify_oauth2_token(token, google_requests.Request(), settings.GOOGLE_CLIENT_ID)
-                idinfo = id_token.verify_oauth2_token(token, google_requests.Request())
-                
+                from django.conf import settings as django_settings
+                # Only accept tokens Google issued for OUR apps; a token a user gave some
+                # other site must not log into Echo. Also checks signature, expiry, issuer.
+                idinfo = id_token.verify_oauth2_token(
+                    token, google_requests.Request(), audience=django_settings.GOOGLE_CLIENT_IDS
+                )
+
                 email = idinfo.get("email")
                 if not email:
                     return error_400("Email not provided by Google")
+                # Accounts are matched by email, so Google must have verified it.
+                if not idinfo.get("email_verified"):
+                    return error_400("Your Google email address is not verified")
                 
                 first_name = idinfo.get("given_name", "")
                 last_name = idinfo.get("family_name", "")

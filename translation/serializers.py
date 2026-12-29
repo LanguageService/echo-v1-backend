@@ -91,10 +91,19 @@ class ImageTranslationSerializer(serializers.ModelSerializer):
         model = ImageTranslation
         fields = [
             'id', 'title', 'mode', 'original_image', 'is_favorite', 'original_image_url', 'ocr_text', 'translated_text',
-            'status', 'original_language', 'target_language', 'total_processing_time', 
-            'date_created'
+            'status', 'original_language', 'target_language', 'error_message', 'billing_cost_deducted',
+            'billing_currency_used', 'total_processing_time', 'date_created'
         ]
         read_only_fields = ['id', 'date_created', 'total_processing_time']
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        # The media bucket is private: hand out a short-lived signed URL for display.
+        if ret.get('original_image_url'):
+            from translation.cloud_storage import CloudStorageService
+            ret['original_image_url'] = (CloudStorageService().private_download_url(ret['original_image_url'])
+                                         or ret['original_image_url'])
+        return ret
 
 # Patch Serializers (Only title allowed)
 class TextTranslationTitleSerializer(serializers.ModelSerializer):
@@ -191,9 +200,28 @@ class SpeechLargeRequestSerializer(serializers.Serializer):
         return data
 
 class ImageTranslationRequestSerializer(serializers.Serializer):
-    image = serializers.ImageField(required=True)
+    """Read the text in a photo, screenshot or scan and translate it (one image per request)."""
+    MAX_IMAGE_MB = 10
+    SUPPORTED_IMAGE_EXTENSIONS = ('jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'heif')
+
+    image = serializers.FileField(
+        required=True,
+        help_text="JPG, PNG, WEBP, GIF, BMP or HEIC, up to 10 MB.")
     target_language = serializers.CharField(max_length=10, default='en')
     source_language = serializers.CharField(max_length=10, default='auto')
+    title = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+    def validate_image(self, image):
+        ext = (image.name.rsplit('.', 1)[-1] if '.' in (image.name or '') else '').lower()
+        if ext not in self.SUPPORTED_IMAGE_EXTENSIONS:
+            raise serializers.ValidationError(
+                "Unsupported image type. Use JPG, PNG, WEBP, GIF, BMP or HEIC.")
+        if image.size > self.MAX_IMAGE_MB * 1024 * 1024:
+            raise serializers.ValidationError(f"Image is too large (max {self.MAX_IMAGE_MB} MB).")
+        if image.size == 0:
+            raise serializers.ValidationError("The image file is empty.")
+        return image
+
 class STTRequestSerializer(serializers.Serializer):
     webhook_url = serializers.URLField(
         required=False, allow_blank=True,

@@ -92,6 +92,23 @@ class EmailDispatcher:
         )
 
     @classmethod
+    def send_set_password(cls, user, otp_code: str) -> bool:
+        """
+        Send the code that confirms adding a password to a Google-only account.
+        """
+        return cls._dispatch(
+            to=user.email,
+            subject="Confirm your new LET US ECHO password",
+            template="emails/set_password.html",
+            context={
+                "user": user,
+                "full_name": user.get_full_name() or user.email,
+                "otp_code": otp_code,
+                "expiry_minutes": getattr(settings, "OTP_EXPIRY_MINUTES", 10),
+            },
+        )
+
+    @classmethod
     def send_password_reset(cls, user, otp_code: str) -> bool:
         """
         Send a password reset OTP.

@@ -17,6 +17,14 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         exclude = ("password", "is_superuser", "user_permissions", "groups", "username")
+        # Users edit their own profile through this serializer, so anything that controls
+        # access, billing or account security must never be writable here (use the admin
+        # panel or Django admin). Email changes would bypass verification.
+        read_only_fields = (
+            "email", "user_type", "is_admin", "is_staff", "is_active", "is_verified",
+            "deleted_by", "login_attempts", "last_failed_login", "account_locked_until",
+            "last_login", "date_joined", "archived", "date_created", "last_modified",
+        )
 
     def get_has_password(self, obj):
         return obj.has_usable_password()

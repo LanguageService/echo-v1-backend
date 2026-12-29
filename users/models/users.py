@@ -69,6 +69,11 @@ class User(AbstractUser, BaseModel):
     address = models.TextField(null=True, blank=True)
     is_active = models.BooleanField(default=False)
     is_verified = models.BooleanField(default=False)
+    is_admin = models.BooleanField(
+        default=False,
+        help_text="Can open the admin panel (overview, users, requests, API keys, webhooks, billing) "
+                  "and manage other users' access.",
+    )
     deleted_by = models.IntegerField(null=True, blank=True)
 
      # Account security

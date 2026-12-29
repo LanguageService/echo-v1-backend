@@ -81,6 +81,9 @@ urlpatterns = [
     
     # Statistics
     path('api/v1/statistics/', include('stats_app.urls')),
+
+    # Admin panel (operations overview & user activity)
+    path('api/v1/admin-panel/', include('admin_panel.urls')),
     
     # Performance Optimization APIs
     path('api/v1/performance/', include('performance.urls')),

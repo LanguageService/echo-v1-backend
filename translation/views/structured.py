@@ -716,18 +716,14 @@ class SpeechTranslationViewSet(BaseTranslationViewSet):
 
 
 @extend_schema(tags=["Image Translation"])
-class ImageTranslationViewSet(
-    mixins.CreateModelMixin,
-    mixins.ListModelMixin,
-    mixins.RetrieveModelMixin,
-    mixins.UpdateModelMixin,
-    mixins.DestroyModelMixin,
-    viewsets.GenericViewSet
-):
+class ImageTranslationViewSet(mixins.CreateModelMixin, BaseTranslationViewSet):
+    # BaseTranslationViewSet scopes list/retrieve/update/delete to the caller's own records.
+    # Unlike text, image translation has no anonymous trial: an account is required.
+    permission_classes = [permissions.IsAuthenticated, HasTranslationQuota]
     queryset = ImageTranslation.objects.all()
     serializer_class = ImageTranslationSerializer
     patch_serializer_class = ImageTranslationTitleSerializer
-    parser_classes = (MultiPartParser, FormParser)
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
 
     @extend_schema(
         request=ImageTranslationRequestSerializer,
@@ -745,7 +741,8 @@ class ImageTranslationViewSet(
             image_file=serializer.validated_data['image'],
             target_lang=serializer.validated_data['target_language'],
             source_lang=serializer.validated_data.get('source_language', 'auto'),
-            title=request.data.get('title')
+            title=serializer.validated_data.get('title') or None,
+            channel='API' if request_developer_app(request) else 'UI',
         )
         return Response(result, status=status.HTTP_201_CREATED if result.get('success') else status.HTTP_400_BAD_REQUEST)
 
