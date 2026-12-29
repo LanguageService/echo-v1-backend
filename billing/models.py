@@ -20,6 +20,7 @@ class PricingConfig(models.Model):
         TEXT_TO_TEXT = 'TTT', 'Text to Text'
         TEXT_TO_SPEECH = 'TTS', 'Text to Speech'
         DOCUMENT = 'DOC', 'Document Translation'
+        IMAGE = 'IMG', 'Image Translation'
 
     channel = models.CharField(max_length=10, choices=ChannelChoices.choices)
     translation_type = models.CharField(max_length=10, choices=TranslationType.choices)

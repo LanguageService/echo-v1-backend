@@ -120,6 +120,7 @@ class UserAuthTestCase(TestCase):
         # Mock Google token payload
         mock_verify.return_value = {
             "email": "google@example.com",
+            "email_verified": True,
             "given_name": "Google",
             "family_name": "User"
         }

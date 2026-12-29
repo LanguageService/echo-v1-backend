@@ -7,7 +7,6 @@ from rest_framework.permissions import IsAuthenticated, BasePermission
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
-from users.models.users import User
 from . import models, serializers
 
 
@@ -104,16 +103,15 @@ class TransactionViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, Gener
     permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        user = self.request.user
-        if user.user_type != User.ADMIN:
-            qs = qs.filter(wallet__user=user)
-        return qs
+        # Always the caller's own wallet, admins included: an admin is also a
+        # customer here. Everyone's transactions are in the admin panel's Billing page.
+        return super().get_queryset().filter(wallet__user=self.request.user)
 
 
 class IsCustomAdminUser(BasePermission):
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated and request.user.user_type == User.ADMIN)
+        from admin_panel.permissions import can_manage
+        return can_manage(request.user)
 
 
 class GlobalConfigViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, mixins.CreateModelMixin, mixins.DestroyModelMixin, GenericViewSet):

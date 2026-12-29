@@ -10,6 +10,48 @@ from .cloud_storage import cloud_storage
 
 logger = logging.getLogger(__name__)
 
+
+class ImageTranslationError(Exception):
+    """A user-facing reason an image could not be translated (not charged)."""
+
+
+def _image_mime_type(image_file, data: bytes) -> str:
+    """Real MIME type of the upload (Gemini needs it); sniffed from the bytes first."""
+    signatures = [
+        (b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+        (b"GIF8", "image/gif"), (b"BM", "image/bmp"),
+    ]
+    for sig, mime in signatures:
+        if data.startswith(sig):
+            return mime
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1", b"ftypmsf1"):
+        return "image/heic"
+    return getattr(image_file, "content_type", None) or "image/png"
+
+
+def _parse_image_reply(text: str):
+    """(source_text, source_language, translated_text) from the model's JSON reply.
+
+    Falls back to the older "OCR: ... TRANSLATION: ..." format, then to the raw text.
+    """
+    import json
+    import re
+    raw = (text or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
+    try:
+        data = json.loads(raw, strict=False)
+        if isinstance(data, dict):
+            return (str(data.get("source_text") or ""), str(data.get("source_language") or ""),
+                    str(data.get("translated_text") or ""))
+    except ValueError:
+        pass
+    if "OCR:" in raw and "TRANSLATION:" in raw:
+        ocr, translated = raw.split("TRANSLATION:", 1)
+        return ocr.replace("OCR:", "").strip(), "", translated.strip()
+    return "", "", raw
+
 class TranslationOrchestrator:
     """Orchestrates translation workflows using decoupled providers"""
     
@@ -568,8 +610,8 @@ class TranslationOrchestrator:
             translation_record.save()
             return {'success': False, 'error': str(e)}
 
-    def translate_image(self, user, image_file, target_lang: str, source_lang: str = 'auto', 
-                        title: Optional[str] = None) -> Dict[str, Any]:
+    def translate_image(self, user, image_file, target_lang: str, source_lang: str = 'auto',
+                        title: Optional[str] = None, channel: str = 'UI') -> Dict[str, Any]:
         """Orchestrate image-based OCR translation using Gemini Vision"""
         start_time = time.time()
         
@@ -595,47 +637,60 @@ class TranslationOrchestrator:
         )
         
         try:
-            # Gemini can do OCR and Translation in one go if prompted correctly
-            # Reset file pointer
+            from billing.services import BillingService
+            from decimal import Decimal
+            billable = bool(user and not user.is_anonymous)
+            if billable:
+                quote = BillingService.quote(user, channel, 'IMG', Decimal('1'))
+                if quote and not quote['affordable']:
+                    raise ImageTranslationError(
+                        f"Insufficient wallet balance: this image costs {quote['cost']} {quote['currency']}. "
+                        "Please top up and try again.")
+
             image_file.seek(0)
             image_data = image_file.read()
-            
-            prompt = f"""Perform OCR on this image. Extract all text and then translate it to {target_lang}. 
-            Format the output as follows:
-            OCR: [Original extracted text]
-            TRANSLATION: [Translated text]"""
-            
+            mime_type = _image_mime_type(image_file, image_data)
+
+            from translation.providers.gemini.tts import language_name
+            target_name = language_name(target_lang)
+            source_hint = ("" if not source_lang or source_lang == 'auto'
+                           else f" The text is written in {language_name(source_lang)}.")
+            prompt = (
+                "Read all the text in this image, in natural reading order, keeping line breaks "
+                f"between separate lines or blocks.{source_hint} Then translate it into {target_name}. "
+                f"Write {target_name} with its full standard orthography, including all tone marks and "
+                "diacritics. Keep numbers, prices, dates, names and URLs unchanged.\n"
+                'Reply with JSON only: {"source_text": "<text exactly as it appears>", '
+                '"source_language": "<ISO 639-1 code of the text>", "translated_text": "<translation>"}. '
+                'If the image contains no readable text, reply {"source_text": "", '
+                '"source_language": "", "translated_text": ""}.'
+            )
+
             from google import genai
             from google.genai import types
             from django.conf import settings
-            
-            # Using the same client as providers for consistency, HTTP/2 disabled to prevent ProtocolError
+
+            # Same client settings as the providers; HTTP/2 disabled to prevent ProtocolError
             client = genai.Client(
                 api_key=settings.GEMINI_API_KEY,
                 http_options=types.HttpOptions(client_args={"http2": False})
             )
-            
-            # Note: We're doing a manual call here for Image, 
-            # ideally this should also be a provider but let's log it manually
+
             start_ai = time.time()
             response = client.models.generate_content(
-                model="gemini-2.5-flash", 
-                contents=[
-                    types.Part.from_bytes(data=image_data, mime_type="image/png"),
-                    prompt
-                ]
+                model="gemini-2.5-flash",
+                contents=[types.Part.from_bytes(data=image_data, mime_type=mime_type), prompt],
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             ai_latency = time.time() - start_ai
-            
-            # Log manual call
+
             usage = None
-            if hasattr(response, 'usage_metadata'):
+            if getattr(response, 'usage_metadata', None):
                 usage = {
                     'prompt_tokens': response.usage_metadata.prompt_token_count,
                     'candidates_tokens': response.usage_metadata.candidates_token_count,
                     'total_tokens': response.usage_metadata.total_token_count
                 }
-            
             self._log_usage(user, {
                 'success': True,
                 'usage': usage,
@@ -643,42 +698,64 @@ class TranslationOrchestrator:
                 'model': 'gemini-2.5-flash',
                 'provider': 'Google'
             }, 'Image', translation_record)
-            
-            # Parse response
-            full_text = response.text if response.text else ""
-            ocr_text = ""
-            translated_text = ""
-            
-            if "OCR:" in full_text and "TRANSLATION:" in full_text:
-                parts = full_text.split("TRANSLATION:")
-                ocr_text = parts[0].replace("OCR:", "").strip()
-                translated_text = parts[1].strip()
-            else:
-                translated_text = full_text
-            
+
+            ocr_text, detected, translated_text = _parse_image_reply(response.text or "")
+            if not ocr_text.strip() and not translated_text.strip():
+                raise ImageTranslationError("No readable text was found in this image.")
+
             translation_record.ocr_text = ocr_text
             translation_record.translated_text = translated_text
+            if detected and (not source_lang or source_lang == 'auto'):
+                translation_record.original_language = detected[:10]
             translation_record.status = TranslationStatus.COMPLETED
+            translation_record.channel = channel
+
+            cost, currency = Decimal('0'), None
+            if billable:
+                billing_res = BillingService.calculate_and_deduct_cost(user, channel, 'IMG', Decimal('1'))
+                if billing_res['success']:
+                    cost, currency = billing_res['cost_deducted'], billing_res['currency']
+                    translation_record.billing_cost_deducted = cost
+                    translation_record.billing_currency_used = currency
+                    translation_record.units_processed = Decimal('1')
+                else:
+                    logger.warning(f"Image translation {translation_record.id}: billing failed: {billing_res.get('error')}")
+
             translation_record.total_processing_time = time.time() - start_time
             translation_record.save()
-            
+
             # Prefer the cloud URL when available, fall back to local FileField URL
             image_url = (
                 translation_record.original_image_url
                 or (translation_record.original_image.url if translation_record.original_image else None)
             )
-            
+            from translation.cloud_storage import cloud_storage
+            if image_url and image_url.startswith('http'):
+                image_url = cloud_storage.private_download_url(image_url) or image_url
+
             return {
                 'success': True,
                 'translation_id': str(translation_record.id),
+                'title': translation_record.title,
+                'original_language': translation_record.original_language,
+                'target_language': target_lang,
                 'ocr_text': ocr_text,
                 'translated_text': translated_text,
-                'image_url': image_url
+                'image_url': image_url,
+                'cost': str(cost),
+                'currency': currency,
+                'total_processing_time': round(translation_record.total_processing_time, 2),
             }
-            
+
+        except ImageTranslationError as e:
+            translation_record.status = TranslationStatus.FAILED
+            translation_record.error_message = str(e)
+            translation_record.save()
+            return {'success': False, 'error': str(e), 'translation_id': str(translation_record.id)}
         except Exception as e:
             logger.error(f"Orchestrator error in image translation: {str(e)}")
             translation_record.status = TranslationStatus.FAILED
             translation_record.error_message = str(e)
             translation_record.save()
-            return {'success': False, 'error': str(e)}
+            return {'success': False, 'error': "Image translation failed. Please try again.",
+                    'translation_id': str(translation_record.id)}

@@ -67,6 +67,7 @@ INTERNAL_APPS = [
     'ocr_app',
     'translation',
     'stats_app',
+    'admin_panel',
     'realtime',
     'performance',
     'notification',
@@ -482,6 +483,15 @@ MAX_IMAGE_FILE_SIZE = 10 * 1024 * 1024
 
 # OTP Settings
 OTP_EXPIRY_MINUTES = 10
+
+# Google Sign-In: ID tokens are only accepted when issued for one of our OAuth clients
+# (web client, also used as the Android/iOS serverClientId, and the iOS client).
+# Client IDs are public values; override with a comma-separated GOOGLE_CLIENT_IDS env var.
+GOOGLE_CLIENT_IDS = [c.strip() for c in config(
+    "GOOGLE_CLIENT_IDS",
+    default="427022491900-bq8r4scfcho1trdk42q85aaujsqvf83a.apps.googleusercontent.com,"
+            "427022491900-mbroi0k6kcak4n068n5ccbiq59suivld.apps.googleusercontent.com",
+).split(",") if c.strip()]
 OTP_LENGTH = 6
 
 
