@@ -43,6 +43,16 @@ class JWTAuthMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        # Browsers always send Origin on WebSocket handshakes; reject foreign sites so a
+        # logged-in user's auth cookie cannot be used cross-site. Native apps send no Origin.
+        origin = dict(scope.get('headers', [])).get(b'origin')
+        if origin and scope.get('type') == 'websocket':
+            allowed = set(getattr(settings, 'CORS_ALLOWED_ORIGINS', []))
+            if not getattr(settings, 'CORS_ALLOW_ALL_ORIGINS', False) and origin.decode() not in allowed:
+                await receive()  # websocket.connect
+                await send({'type': 'websocket.close', 'code': 4403})
+                return
+
         token = None
         cookie_name = dj_rest_auth_settings.JWT_AUTH_COOKIE
         
@@ -55,6 +65,12 @@ class JWTAuthMiddleware:
                     token = cookie_str.split('=', 1)[1]
                     break
         
+        if not token and b'authorization' in headers:
+            # Native clients (mobile) can send "Authorization: Bearer <jwt>" on the handshake.
+            auth = headers[b'authorization'].decode()
+            if auth.lower().startswith('bearer '):
+                token = auth[7:].strip()
+
         if not token:
             query_string = scope.get("query_string", b"").decode("utf-8")
             query_params = parse_qs(query_string)

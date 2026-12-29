@@ -95,3 +95,4 @@ bin/
 custom_models/
 test.txt
 uv.lock
+.wav

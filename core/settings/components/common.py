@@ -485,9 +485,36 @@ CUSTOM_MODEL = config("CUSTOM_MODEL", default=False, cast=bool)
 
 # Channels Configuration
 # ------------------------------------------------------------------------------
-CHANNEL_LAYERS = {
-    "default": {
-        "BACKEND": "channels.layers.InMemoryChannelLayer",
-    },
-}
+# A shared (Redis) layer is required in production: Celery workers and other processes
+# push progress to sockets via group_send, which the in-memory layer cannot deliver
+# across processes. Local runs without Redis fall back to the in-memory layer.
+CHANNEL_LAYER_REDIS_URL = config("CHANNEL_LAYER_REDIS_URL", default=config("REDIS_URL", default=""))
+if CHANNEL_LAYER_REDIS_URL and config("ENV_MODE", default="prod").lower() != "local":
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {"hosts": [CHANNEL_LAYER_REDIS_URL], "capacity": 1500, "expiry": 30},
+        },
+    }
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels.layers.InMemoryChannelLayer",
+        },
+    }
+
+# Real-time speech translation (ws/live-translate/)
+# ------------------------------------------------------------------------------
+LIVE_TRANSLATE_MODEL = config("LIVE_TRANSLATE_MODEL", default="gemini-4-live-translate")
+# Text-to-speech for the REST voice/TTS modes. 3.8-flash-tts is ~3-4x faster than
+# 2.5-flash-preview-tts and is the only one that reliably voices Yoruba; the fallback
+# is tried when the primary returns no audio. Set the fallback to "" to disable it.
+GEMINI_TTS_MODEL = config("GEMINI_TTS_MODEL", default="gemini-3.8-flash-tts")
+GEMINI_TTS_FALLBACK_MODEL = config("GEMINI_TTS_FALLBACK_MODEL", default="gemini-2.5-flash-preview-tts")
+# Source languages routed to the turn-based ASR -> translate -> TTS engine instead of the
+# live model (comma-separated codes). Empty = always use the live model.
+LIVE_TRANSLATE_TURN_SOURCES = config("LIVE_TRANSLATE_TURN_SOURCES", default="")
+LIVE_TRANSLATE_MAX_SECONDS = config("LIVE_TRANSLATE_MAX_SECONDS", default=1800, cast=int)
+# One STS billing unit is charged per started block of this many seconds of input audio.
+LIVE_TRANSLATE_SECONDS_PER_UNIT = config("LIVE_TRANSLATE_SECONDS_PER_UNIT", default=60, cast=int)
 
