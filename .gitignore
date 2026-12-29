@@ -18,7 +18,8 @@ venv.bak/
 # ── Django ───────────────────────────────────────────────────────────────
 *.sqlite3
 db.sqlite3
-media/
+media/*
+!media/.gitkeep
 core/media/
 staticfiles/
 staticfiles_build/
@@ -95,4 +96,4 @@ bin/
 custom_models/
 test.txt
 uv.lock
-.wav
+*.wav
